@@ -1,4 +1,4 @@
-import CipherNode from '@mdip/cipher/node';
+import GatekeeperCipher from './gatekeeper-cipher.js';
 import { copyJSON, compareOrdinals } from '@mdip/common/utils';
 import { isValidDID, generateCID } from '@mdip/ipfs/utils';
 import {
@@ -120,7 +120,7 @@ export default class Gatekeeper implements GatekeeperInterface {
     private mutationRevision: number;
     private isProcessingEvents: boolean;
     private ipfs?: IPFSClient;
-    private cipher: CipherNode;
+    private cipher: GatekeeperCipher;
     readonly didPrefix: string;
     private log: LoggerLike;
     private readonly maxOpBytes: number;
@@ -173,7 +173,7 @@ export default class Gatekeeper implements GatekeeperInterface {
             }
             this.ipfs = options.ipfs;
         }
-        this.cipher = new CipherNode();
+        this.cipher = new GatekeeperCipher();
         this.didPrefix = options.didPrefix || 'did:test';
         this.maxOpBytes = options.maxOpBytes || 64 * 1024; // 64KB
         this.maxQueueSize = options.maxQueueSize || 100;
