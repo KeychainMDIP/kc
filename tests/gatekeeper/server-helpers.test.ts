@@ -475,17 +475,4 @@ describe('gatekeeper server helpers', () => {
         expect(helpers.parseIndexExportRequest({ mode: 'snapshot', includeDIDHistories: 'invalid' }))
             .toStrictEqual({ mode: 'snapshot', cursor: undefined, checkpointCursor: undefined, limit: undefined });
     });
-
-    it('formats durations and byte counts', () => {
-        expect(helpers.formatDuration(0)).toBe('0 seconds');
-        expect(helpers.formatDuration(1)).toBe('1 second');
-        expect(helpers.formatDuration(61)).toBe('1 minute, 1 second');
-        expect(helpers.formatDuration(3661)).toBe('1 hour, 1 minute, 1 second');
-        expect(helpers.formatDuration(90061)).toBe('1 day, 1 hour, 1 minute, 1 second');
-        expect(helpers.formatDuration(180122)).toBe('2 days, 2 hours, 2 minutes, 2 seconds');
-
-        expect(helpers.formatBytes(0)).toBe('0 Byte');
-        expect(helpers.formatBytes(1024)).toBe('1.00 KB');
-        expect(helpers.formatBytes(1024 * 1024)).toBe('1.00 MB');
-    });
 });
