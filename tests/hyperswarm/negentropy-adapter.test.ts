@@ -1,12 +1,9 @@
 import InMemoryOperationSyncStore from '../../services/mediators/hyperswarm/src/db/memory.ts';
 import NegentropyAdapter from '../../services/mediators/hyperswarm/src/negentropy/adapter.ts';
 import { MAX_NEGENTROPY_FRAME_BYTES } from '../../services/mediators/hyperswarm/src/protocol-limits.ts';
-import { MDIP_EPOCH_SECONDS } from '../../services/mediators/hyperswarm/src/sync-mapping.ts';
 import { Operation } from '@mdip/gatekeeper/types';
 import type { OperationSyncStore, SyncStoreCursor, SyncStoreListOptions } from '../../services/mediators/hyperswarm/src/db/types.ts';
-import { jest } from '@jest/globals';
 
-const DAY_SECONDS = 24 * 60 * 60;
 const h = (c: string) => c.repeat(64);
 const idFromNum = (n: number) => n.toString(16).padStart(64, '0');
 const toEpochSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
@@ -66,7 +63,7 @@ async function seedNumericRange(
 }
 
 describe('NegentropyAdapter', () => {
-    it('returns null session/window stats before any rebuilds', async () => {
+    it('returns null window stats and snapshot before any rebuilds', async () => {
         const store = new InMemoryOperationSyncStore();
         await seedStore(store, []);
 
@@ -77,7 +74,6 @@ describe('NegentropyAdapter', () => {
         });
 
         expect(adapter.getLastWindowStats()).toBeNull();
-        expect(adapter.getLastSessionStats()).toBeNull();
         expect(adapter.getCurrentSnapshot()).toBeNull();
     });
 
@@ -122,7 +118,6 @@ describe('NegentropyAdapter', () => {
             frameSizeLimit: 0,
         });
 
-        await expect(adapter.getEarliestTimestamp()).resolves.toBe(1000);
         expect(adapter.getStats().loaded).toBe(1);
         expect(keyReads).toBeGreaterThanOrEqual(2);
     });
@@ -219,21 +214,15 @@ describe('NegentropyAdapter', () => {
         })).rejects.toThrow('frameSizeLimit');
     });
 
-    it('throws when integer options are invalid', async () => {
+    it('rejects an invalid iteration limit', async () => {
         const store = new InMemoryOperationSyncStore();
         await seedStore(store, []);
 
         await expect(() => NegentropyAdapter.create({
             syncStore: store,
             frameSizeLimit: 0,
-            maxRecordsPerWindow: 0,
-        })).rejects.toThrow('maxRecordsPerWindow');
-
-        await expect(() => NegentropyAdapter.create({
-            syncStore: store,
-            frameSizeLimit: 0,
-            maxRoundsPerSession: 0,
-        })).rejects.toThrow('maxRoundsPerSession');
+            iterateLimit: 0,
+        })).rejects.toThrow('iterateLimit');
     });
 
     it('throws if initiate/reconcile called before adapter has been built', async () => {
@@ -248,19 +237,6 @@ describe('NegentropyAdapter', () => {
 
         await expect(adapter.initiate()).rejects.toThrow('not initialized');
         await expect(adapter.reconcile(Buffer.from('msg'))).rejects.toThrow('not initialized');
-    });
-
-    it('returns null earliest timestamp for an empty store', async () => {
-        const store = new InMemoryOperationSyncStore();
-        await seedStore(store, []);
-
-        const adapter = await NegentropyAdapter.create({
-            syncStore: store,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        await expect(adapter.getEarliestTimestamp()).resolves.toBeNull();
     });
 
     it('skips invalid sync rows when rebuilding a window', async () => {
@@ -312,85 +288,6 @@ describe('NegentropyAdapter', () => {
 
         expect(stats.loaded).toBe(1);
         expect(stats.skipped).toBe(2);
-    });
-
-    it('uses MDIP epoch when both peers have empty history', async () => {
-        const store = new InMemoryOperationSyncStore();
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const peerStore = new InMemoryOperationSyncStore();
-        await seedStore(store, []);
-        await seedStore(peerStore, []);
-
-        const adapter = await NegentropyAdapter.create({
-            syncStore: store,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const peerAdapter = await NegentropyAdapter.create({
-            syncStore: peerStore,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapter.runWindowedSessionWithPeer(peerAdapter, { nowTs });
-        expect(session.windowCount).toBe(1);
-        expect(session.windows[0].windowName).toBe('history_paged');
-        expect(session.windows[0].fromTs).toBe(MDIP_EPOCH_SECONDS);
-        expect(session.windows[0].toTs).toBe(nowTs);
-    });
-
-    it('derives session time from nowMs when nowTs is not provided', async () => {
-        const store = new InMemoryOperationSyncStore();
-        const peerStore = new InMemoryOperationSyncStore();
-        const nowMs = Date.parse('2026-02-10T00:00:00.000Z');
-        await seedStore(store, []);
-        await seedStore(peerStore, []);
-
-        const adapter = await NegentropyAdapter.create({
-            syncStore: store,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const peerAdapter = await NegentropyAdapter.create({
-            syncStore: peerStore,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapter.runWindowedSessionWithPeer(peerAdapter, { nowMs });
-        expect(session.windowCount).toBe(1);
-        expect(session.windows[0].toTs).toBe(Math.floor(nowMs / 1000));
-    });
-
-    it('starts paged history at the earliest known timestamp across peers', async () => {
-        const store = new InMemoryOperationSyncStore();
-        const peerStore = new InMemoryOperationSyncStore();
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const earliestTs = nowTs - (10 * DAY_SECONDS);
-        await seedStore(store, [
-            { id: h('a'), ts: earliestTs, op: makeOp('a', '2026-01-31T00:00:00.000Z') },
-            { id: h('b'), ts: nowTs - (2 * DAY_SECONDS), op: makeOp('b', '2026-02-08T00:00:00.000Z') },
-        ]);
-        await seedStore(peerStore, [
-            { id: h('c'), ts: nowTs - DAY_SECONDS, op: makeOp('c', '2026-02-09T00:00:00.000Z') },
-        ]);
-
-        const adapter = await NegentropyAdapter.create({
-            syncStore: store,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const peerAdapter = await NegentropyAdapter.create({
-            syncStore: peerStore,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapter.runWindowedSessionWithPeer(peerAdapter, { nowTs });
-        expect(session.windowCount).toBeGreaterThan(0);
-        expect(session.windows[0].windowName).toBe('history_paged');
-        expect(session.windows[0].fromTs).toBe(earliestTs);
-        expect(session.windows[0].toTs).toBe(nowTs);
     });
 
     it('caps records per window and emits window stats', async () => {
@@ -639,72 +536,6 @@ describe('NegentropyAdapter', () => {
         expect(roundB.needIds).toHaveLength(0);
     });
 
-    it('applies maxRoundsPerSession cap in windowed sessions', async () => {
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-        const baseTs = toEpochSeconds('2026-02-01T00:00:00.000Z');
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-
-        await seedNumericRange(storeA, 0, 2000, baseTs);
-        await seedNumericRange(storeB, 1000, 3000, baseTs);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 4096,
-            maxRecordsPerWindow: 10000,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 4096,
-            maxRecordsPerWindow: 10000,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB, {
-            nowTs,
-            maxRoundsPerSession: 1,
-        });
-
-        expect(session.windowCount).toBeGreaterThan(0);
-        expect(session.windows.some(window => window.cappedByRounds)).toBe(true);
-        expect(session.windows[0].rounds).toBe(1);
-    });
-
-    it('returns cloned session stats snapshots', async () => {
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-
-        await seedStore(storeA, [
-            // eslint-disable-next-line sonarjs/no-duplicate-string
-            { id: h('a'), ts: nowTs - 100, op: makeOp('a', '2026-02-09T23:58:20.000Z') },
-        ]);
-        await seedStore(storeB, [
-            { id: h('a'), ts: nowTs - 100, op: makeOp('a', '2026-02-09T23:58:20.000Z') },
-        ]);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        await adapterA.runWindowedSessionWithPeer(adapterB, { nowTs });
-        const snapshotA = adapterA.getLastSessionStats();
-        expect(snapshotA).not.toBeNull();
-
-        snapshotA!.windows[0].windowName = 'mutated';
-        const snapshotB = adapterA.getLastSessionStats();
-        expect(snapshotB).not.toBeNull();
-        expect(snapshotB!.windows[0].windowName).not.toBe('mutated');
-    });
-
     it('returns cloned last-window stats snapshots after a rebuild', async () => {
         const store = new InMemoryOperationSyncStore();
         await seedStore(store, [
@@ -732,224 +563,5 @@ describe('NegentropyAdapter', () => {
         const snapshotB = adapter.getLastWindowStats();
         expect(snapshotB).not.toBeNull();
         expect(snapshotB!.windowName).toBe('history_paged');
-    });
-
-    it('completes a window when peer responds with null', async () => {
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-
-        await seedStore(storeA, [
-            { id: h('a'), ts: nowTs - 100, op: makeOp('a', '2026-02-09T23:58:20.000Z') },
-        ]);
-        await seedStore(storeB, [
-            { id: h('a'), ts: nowTs - 100, op: makeOp('a', '2026-02-09T23:58:20.000Z') },
-        ]);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        const createPeerEngine = adapterB.createEngineForSnapshot.bind(adapterB);
-        jest.spyOn(adapterB, 'createEngineForSnapshot').mockImplementation(snapshot => {
-            const engine = createPeerEngine(snapshot);
-            jest.spyOn(engine, 'respond').mockResolvedValue(null);
-            return engine;
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB, {
-            nowTs,
-            maxRoundsPerSession: 3,
-        });
-
-        expect(session.windowCount).toBeGreaterThan(0);
-        expect(session.windows[0].rounds).toBe(1);
-        expect(session.windows[0].completed).toBe(true);
-        expect(session.windows[0].cappedByRounds).toBe(false);
-    });
-
-    it('throws for invalid runWindowedSessionWithPeer maxRoundsPerSession option', async () => {
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-        await seedStore(storeA, []);
-        await seedStore(storeB, []);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        await expect(adapterA.runWindowedSessionWithPeer(adapterB, {
-            maxRoundsPerSession: 0,
-        })).rejects.toThrow('maxRoundsPerSession');
-    });
-
-    it('continues paging through history while record-capped pages remain', async () => {
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-
-        await seedStore(storeA, [
-            { id: h('a'), ts: nowTs - 3, op: makeOp('a', toISOFromEpochSeconds(nowTs - 3)) },
-            { id: h('b'), ts: nowTs - 2, op: makeOp('b', toISOFromEpochSeconds(nowTs - 2)) },
-            { id: h('c'), ts: nowTs - 1, op: makeOp('c', toISOFromEpochSeconds(nowTs - 1)) },
-        ]);
-        await seedStore(storeB, [
-            { id: h('a'), ts: nowTs - 3, op: makeOp('a', toISOFromEpochSeconds(nowTs - 3)) },
-            { id: h('b'), ts: nowTs - 2, op: makeOp('b', toISOFromEpochSeconds(nowTs - 2)) },
-            { id: h('c'), ts: nowTs - 1, op: makeOp('c', toISOFromEpochSeconds(nowTs - 1)) },
-        ]);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB, { nowTs });
-        expect(session.windowCount).toBe(3);
-        expect(session.windows[0].windowName).toBe('history_paged');
-        expect(session.windows[0].cappedByRecords).toBe(true);
-        expect(session.windows[1].cappedByRecords).toBe(true);
-        expect(session.windows[2].cappedByRecords).toBe(false);
-    });
-
-    it('uses default session options when runWindowedSessionWithPeer is called without overrides', async () => {
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-        await seedStore(storeA, []);
-        await seedStore(storeB, []);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB);
-        expect(session.windowCount).toBe(1);
-        expect(session.windows[0].windowName).toBe('history_paged');
-    });
-
-    it('continues paging when the local capped cursor sorts before the peer cursor', async () => {
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-
-        await seedStore(storeA, [
-            { id: idFromNum(1), ts: nowTs - 3, op: makeOpFromHash(idFromNum(1), toISOFromEpochSeconds(nowTs - 3)) },
-            { id: idFromNum(2), ts: nowTs - 2, op: makeOpFromHash(idFromNum(2), toISOFromEpochSeconds(nowTs - 2)) },
-            { id: idFromNum(3), ts: nowTs - 1, op: makeOpFromHash(idFromNum(3), toISOFromEpochSeconds(nowTs - 1)) },
-        ]);
-        await seedStore(storeB, [
-            { id: idFromNum(2), ts: nowTs - 2, op: makeOpFromHash(idFromNum(2), toISOFromEpochSeconds(nowTs - 2)) },
-            { id: idFromNum(3), ts: nowTs - 1, op: makeOpFromHash(idFromNum(3), toISOFromEpochSeconds(nowTs - 1)) },
-            { id: idFromNum(4), ts: nowTs, op: makeOpFromHash(idFromNum(4), toISOFromEpochSeconds(nowTs)) },
-        ]);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB, { nowTs });
-        expect(session.windowCount).toBeGreaterThan(1);
-    });
-
-    it('continues paging when the peer capped cursor sorts before the local cursor', async () => {
-        const nowTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-
-        await seedStore(storeA, [
-            { id: idFromNum(2), ts: nowTs - 2, op: makeOpFromHash(idFromNum(2), toISOFromEpochSeconds(nowTs - 2)) },
-            { id: idFromNum(3), ts: nowTs - 1, op: makeOpFromHash(idFromNum(3), toISOFromEpochSeconds(nowTs - 1)) },
-            { id: idFromNum(4), ts: nowTs, op: makeOpFromHash(idFromNum(4), toISOFromEpochSeconds(nowTs)) },
-        ]);
-        await seedStore(storeB, [
-            { id: idFromNum(1), ts: nowTs - 3, op: makeOpFromHash(idFromNum(1), toISOFromEpochSeconds(nowTs - 3)) },
-            { id: idFromNum(2), ts: nowTs - 2, op: makeOpFromHash(idFromNum(2), toISOFromEpochSeconds(nowTs - 2)) },
-            { id: idFromNum(3), ts: nowTs - 1, op: makeOpFromHash(idFromNum(3), toISOFromEpochSeconds(nowTs - 1)) },
-        ]);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB, { nowTs });
-        expect(session.windowCount).toBeGreaterThan(1);
-    });
-
-    it('continues paging when capped cursors share a timestamp but the peer id sorts earlier', async () => {
-        const baseTs = toEpochSeconds('2026-02-10T00:00:00.000Z');
-        const storeA = new InMemoryOperationSyncStore();
-        const storeB = new InMemoryOperationSyncStore();
-
-        await seedStore(storeA, [
-            { id: idFromNum(2), ts: baseTs, op: makeOpFromHash(idFromNum(2), toISOFromEpochSeconds(baseTs)) },
-            { id: idFromNum(4), ts: baseTs + 1, op: makeOpFromHash(idFromNum(4), toISOFromEpochSeconds(baseTs + 1)) },
-        ]);
-        await seedStore(storeB, [
-            { id: idFromNum(1), ts: baseTs, op: makeOpFromHash(idFromNum(1), toISOFromEpochSeconds(baseTs)) },
-            { id: idFromNum(3), ts: baseTs + 1, op: makeOpFromHash(idFromNum(3), toISOFromEpochSeconds(baseTs + 1)) },
-        ]);
-
-        const adapterA = await NegentropyAdapter.create({
-            syncStore: storeA,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-        const adapterB = await NegentropyAdapter.create({
-            syncStore: storeB,
-            frameSizeLimit: 0,
-            maxRecordsPerWindow: 1,
-            deferInitialBuild: true,
-        });
-
-        const session = await adapterA.runWindowedSessionWithPeer(adapterB, { nowTs: baseTs + 2 });
-        expect(session.windowCount).toBeGreaterThan(1);
     });
 });

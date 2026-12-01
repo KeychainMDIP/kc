@@ -353,8 +353,6 @@ describe('hyperswarm mediator protocol characterization', () => {
         await store.start();
         const adapter = await NegentropyAdapter.create({
             syncStore: store,
-            maxRecordsPerWindow: maxRecords,
-            maxRoundsPerSession: maxRounds,
             deferInitialBuild: true,
         });
         node.run(() => {
@@ -556,6 +554,7 @@ describe('hyperswarm mediator protocol characterization', () => {
         const nowMs = 1_750_000_000_000;
         const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(nowMs);
         const protocolNode = await createNode({ keyByte: 0x11 });
+        const buildSnapshot = jest.spyOn(protocolNode.adapter, 'buildSnapshotForWindow');
         if (localLatestSignedTimestamp !== null) {
             const [operation] = await makeOperations(1);
             operation.signature!.signed = new Date(localLatestSignedTimestamp * 1000).toISOString();
@@ -576,6 +575,7 @@ describe('hyperswarm mediator protocol characterization', () => {
         }
 
         const open = decodeWrites(pair).find(message => message.type === 'neg_open');
+        expect(buildSnapshot).toHaveBeenCalledWith(expect.objectContaining({ fromTs: MDIP_EPOCH_SECONDS }));
         expect((open?.window as { until?: number } | undefined)?.until).toBe(
             Math.max(
                 Math.floor(nowMs / 1000),

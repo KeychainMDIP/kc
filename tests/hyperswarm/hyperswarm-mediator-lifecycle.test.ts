@@ -356,8 +356,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const [first, missed] = await makeOperations(2);
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         const createEngine = adapter.createEngineForSnapshot.bind(adapter);
@@ -626,8 +624,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         });
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
@@ -958,8 +954,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         });
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => {
@@ -1349,8 +1343,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const running = await createRunningNode({ keyByte: 0x33 });
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => {
@@ -1734,8 +1726,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const running = await createRunningNode({ keyByte: 0x33 });
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
@@ -1944,8 +1934,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const running = await createRunningNode();
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
@@ -1999,8 +1987,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const running = await createRunningNode();
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
@@ -2057,8 +2043,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const running = await createRunningNode();
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
@@ -2140,8 +2124,6 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const running = await createRunningNode();
         const adapter = await NegentropyAdapter.create({
             syncStore: running.store,
-            maxRecordsPerWindow: 16,
-            maxRoundsPerSession: 8,
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));

@@ -113,7 +113,7 @@ describe('compareSyncCursor', () => {
         expect(decision.chosenCursor).toStrictEqual({ ts: 12, id: 'f'.repeat(64) });
     });
 
-    it('uses the earlier remote cursor when the local capped cursor sorts later', () => {
+    it('uses the earlier remote cursor when capped cursors share a timestamp', () => {
         const decision = getContinuationCursorDecision({
             windowName: 'history_paged',
             windowAfter: null,
@@ -121,13 +121,13 @@ describe('compareSyncCursor', () => {
             localCappedByRecords: true,
             localLastCursor: { ts: 12, id: 'f'.repeat(64) },
             remoteCappedByRecords: true,
-            remoteLastCursor: { ts: 11, id: '0'.repeat(64) },
+            remoteLastCursor: { ts: 12, id: '0'.repeat(64) },
             receivedPushCount: 2,
             receivedPushMaxCursor: { ts: 12, id: 'f'.repeat(64) },
         });
 
         expect(decision.blockedByAfter).toBe(false);
-        expect(decision.chosenCursor).toStrictEqual({ ts: 11, id: '0'.repeat(64) });
+        expect(decision.chosenCursor).toStrictEqual({ ts: 12, id: '0'.repeat(64) });
     });
 
     it('falls back to the received push max cursor for full history pages', () => {

@@ -2630,8 +2630,6 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
     async function initializeAdapter(): Promise<void> {
         negentropyAdapter = await NegentropyAdapter.create({
             syncStore: options.syncStore,
-            maxRecordsPerWindow: options.maxRecordsPerWindow,
-            maxRoundsPerSession: options.maxRoundsPerSession,
             deferInitialBuild: true,
         });
         adapterChangeSeq = 0;

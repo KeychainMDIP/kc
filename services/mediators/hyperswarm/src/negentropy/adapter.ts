@@ -2,15 +2,8 @@ import { createRequire } from 'module';
 import { childLogger } from '@mdip/common/logger';
 import type { SyncStoreCursor } from '../db/types.js';
 import type { OperationSyncStore } from '../db/types.js';
+import { MAX_NEGENTROPY_FRAME_BYTES } from '../protocol-limits.js';
 import {
-    MAX_NEGENTROPY_FRAME_BYTES,
-    MAX_NEGENTROPY_WINDOW_RECORDS,
-} from '../protocol-limits.js';
-import { MDIP_EPOCH_SECONDS } from '../sync-mapping.js';
-import {
-    buildInitialHistoryWindow,
-    buildNextHistoryPage,
-    buildRoundCapSplitWindow,
     cloneCursor,
     cloneWindow,
     cloneWindowStats,
@@ -20,7 +13,6 @@ const log = childLogger({ service: 'hyperswarm-negentropy-adapter' });
 
 const MIN_FRAME_SIZE_LIMIT = 4096;
 const DEFAULT_ITERATE_LIMIT = 1000;
-const DEFAULT_MAX_ROUNDS_PER_SESSION = 64;
 const require = createRequire(import.meta.url);
 
 type NegentropyFrameValue = Uint8Array;
@@ -51,8 +43,6 @@ export interface NegentropyAdapterOptions {
     syncStore: OperationSyncStore;
     frameSizeLimit?: number;
     iterateLimit?: number;
-    maxRecordsPerWindow?: number;
-    maxRoundsPerSession?: number;
     deferInitialBuild?: boolean;
 }
 
@@ -95,21 +85,6 @@ export interface NegentropyWindowSnapshot {
     storage: NegentropyStorageVectorInstance;
 }
 
-export interface NegentropySessionStats {
-    windowCount: number;
-    rounds: number;
-    loaded: number;
-    skipped: number;
-    durationMs: number;
-    windows: NegentropyWindowStats[];
-}
-
-export interface NegentropyWindowSessionOptions {
-    nowTs?: number;
-    nowMs?: number;
-    maxRoundsPerSession?: number;
-}
-
 export class NegentropyWindowEngine {
     private readonly ne: NegentropyInstance;
 
@@ -145,8 +120,6 @@ export default class NegentropyAdapter {
     private readonly syncStore: OperationSyncStore;
     private readonly frameSizeLimit: number;
     private readonly iterateLimit: number;
-    private readonly maxRecordsPerWindow: number;
-    private readonly maxRoundsPerSession: number;
     private readonly mod: NegentropyModule;
     private currentSnapshot: NegentropyWindowSnapshot | null = null;
     private currentEngine: NegentropyWindowEngine | null = null;
@@ -157,7 +130,6 @@ export default class NegentropyAdapter {
         frameSizeLimit: 0,
     };
     private lastWindowStats: NegentropyWindowStats | null = null;
-    private lastSessionStats: NegentropySessionStats | null = null;
 
     static async create(options: NegentropyAdapterOptions): Promise<NegentropyAdapter> {
         const adapter = new NegentropyAdapter(options);
@@ -171,8 +143,6 @@ export default class NegentropyAdapter {
         this.syncStore = options.syncStore;
         this.frameSizeLimit = options.frameSizeLimit ?? MAX_NEGENTROPY_FRAME_BYTES;
         this.iterateLimit = options.iterateLimit ?? DEFAULT_ITERATE_LIMIT;
-        this.maxRecordsPerWindow = options.maxRecordsPerWindow ?? MAX_NEGENTROPY_WINDOW_RECORDS;
-        this.maxRoundsPerSession = options.maxRoundsPerSession ?? DEFAULT_MAX_ROUNDS_PER_SESSION;
         this.mod = loadNegentropyModule();
 
         if (this.frameSizeLimit !== 0 && this.frameSizeLimit < MIN_FRAME_SIZE_LIMIT) {
@@ -180,8 +150,6 @@ export default class NegentropyAdapter {
         }
 
         assertPositiveInteger(this.iterateLimit, 'iterateLimit');
-        assertPositiveInteger(this.maxRecordsPerWindow, 'maxRecordsPerWindow');
-        assertPositiveInteger(this.maxRoundsPerSession, 'maxRoundsPerSession');
     }
 
     async rebuildFromStore(): Promise<NegentropyAdapterStats> {
@@ -251,121 +219,6 @@ export default class NegentropyAdapter {
         return this.currentEngine;
     }
 
-    async runWindowedSessionWithPeer(
-        peer: NegentropyAdapter,
-        options: NegentropyWindowSessionOptions = {},
-    ): Promise<NegentropySessionStats> {
-        const startedAt = Date.now();
-        const sessionNowTs = options.nowTs ?? normalizeEpochMsToSeconds(options.nowMs) ?? currentEpochSeconds();
-        const maxRoundsPerSession = options.maxRoundsPerSession ?? this.maxRoundsPerSession;
-        assertPositiveInteger(maxRoundsPerSession, 'maxRoundsPerSession');
-
-        const [localEarliest, peerEarliest] = await Promise.all([
-            this.getEarliestTimestamp(),
-            peer.getEarliestTimestamp(),
-        ]);
-        const earliestCandidates = [localEarliest, peerEarliest]
-            .filter((value): value is number => typeof value === 'number');
-
-        const windowStats: NegentropyWindowStats[] = [];
-        let totalLoaded = 0;
-        let totalSkipped = 0;
-        let totalRounds = 0;
-
-        let nextOrder = 0;
-        let window: ReconciliationWindow | null = buildInitialHistoryWindow(
-            earliestCandidates.length > 0 ? Math.min(...earliestCandidates) : MDIP_EPOCH_SECONDS,
-            sessionNowTs,
-            this.maxRecordsPerWindow,
-            undefined,
-            nextOrder,
-        );
-
-        while (window) {
-            const localSnapshot = await this.buildSnapshotForWindow(window);
-            const peerSnapshot = await peer.buildSnapshotForWindow(window);
-            const localWindowStats = cloneWindowStats(localSnapshot.stats);
-            const peerWindowStats = cloneWindowStats(peerSnapshot.stats);
-
-            const roundsResult = await this.reconcileWindowWithPeer(
-                this.createEngineForSnapshot(localSnapshot),
-                peer.createEngineForSnapshot(peerSnapshot),
-                maxRoundsPerSession,
-            );
-            const mergedStats: NegentropyWindowStats = {
-                ...localWindowStats,
-                rounds: roundsResult.rounds,
-                completed: roundsResult.completed,
-                cappedByRounds: roundsResult.cappedByRounds,
-            };
-
-            windowStats.push(mergedStats);
-            totalLoaded += mergedStats.loaded;
-            totalSkipped += mergedStats.skipped;
-            totalRounds += mergedStats.rounds;
-
-            (log as any).debug?.(
-                {
-                    windowName: mergedStats.windowName,
-                    fromTs: mergedStats.fromTs,
-                    toTs: mergedStats.toTs,
-                    loaded: mergedStats.loaded,
-                    skipped: mergedStats.skipped,
-                    durationMs: mergedStats.durationMs,
-                    rounds: mergedStats.rounds,
-                    completed: mergedStats.completed,
-                    cappedByRecords: mergedStats.cappedByRecords,
-                    cappedByRounds: mergedStats.cappedByRounds,
-                },
-                'negentropy window session'
-            );
-
-            if (roundsResult.cappedByRounds) {
-                window = buildRoundCapSplitWindow(window);
-                continue;
-            }
-
-            const continuationCursor = getHistoryContinuationCursor(localWindowStats, peerWindowStats);
-            if (!continuationCursor) {
-                window = null;
-                continue;
-            }
-
-            nextOrder += 1;
-            window = buildNextHistoryPage(window, continuationCursor, nextOrder);
-        }
-
-        const sessionStats: NegentropySessionStats = {
-            windowCount: windowStats.length,
-            rounds: totalRounds,
-            loaded: totalLoaded,
-            skipped: totalSkipped,
-            durationMs: Date.now() - startedAt,
-            windows: windowStats,
-        };
-
-        this.lastSessionStats = sessionStats;
-        (log as any).debug?.(
-            {
-                windowCount: sessionStats.windowCount,
-                rounds: sessionStats.rounds,
-                loaded: sessionStats.loaded,
-                skipped: sessionStats.skipped,
-                durationMs: sessionStats.durationMs,
-            },
-            'negentropy windowed session summary'
-        );
-        return sessionStats;
-    }
-
-    async getEarliestTimestamp(): Promise<number | null> {
-        const rows = await this.syncStore.iterateSortedKeys({ limit: 1 });
-        if (rows.length === 0) {
-            return null;
-        }
-        return rows[0].ts;
-    }
-
     getStats(): NegentropyAdapterStats {
         return { ...this.stats };
     }
@@ -374,20 +227,6 @@ export default class NegentropyAdapter {
         return this.lastWindowStats
             ? cloneWindowStats(this.lastWindowStats)
             : null;
-    }
-
-    getLastSessionStats(): NegentropySessionStats | null {
-        if (!this.lastSessionStats) {
-            return null;
-        }
-
-        return {
-            ...this.lastSessionStats,
-            windows: this.lastSessionStats.windows.map(window => ({
-                ...window,
-                lastCursor: cloneCursor(window.lastCursor),
-            })),
-        };
     }
 
     async initiate(): Promise<Uint8Array> {
@@ -499,77 +338,6 @@ export default class NegentropyAdapter {
             storage,
         };
     }
-
-    private async reconcileWindowWithPeer(
-        localEngine: NegentropyWindowEngine,
-        peerEngine: NegentropyWindowEngine,
-        maxRounds: number,
-    ): Promise<{ rounds: number; completed: boolean; cappedByRounds: boolean }> {
-        let msg: Uint8Array | null = await localEngine.initiate();
-        let rounds = 0;
-
-        while (msg !== null && rounds < maxRounds) {
-            rounds += 1;
-            const response = await peerEngine.respond(msg);
-            if (response === null) {
-                msg = null;
-                break;
-            }
-
-            const reconcileResult = await localEngine.reconcile(response);
-            msg = reconcileResult.nextMsg;
-        }
-
-        const completed = msg === null;
-        return {
-            rounds,
-            completed,
-            cappedByRounds: !completed && rounds >= maxRounds,
-        };
-    }
-}
-
-function currentEpochSeconds(): number {
-    return Math.floor(Date.now() / 1000);
-}
-
-function minCursor(a: SyncStoreCursor | null, b: SyncStoreCursor): SyncStoreCursor {
-    if (!a) {
-        return cloneCursor(b)!;
-    }
-
-    if (a.ts !== b.ts) {
-        return a.ts < b.ts ? cloneCursor(a)! : cloneCursor(b)!;
-    }
-
-    return a.id.localeCompare(b.id) <= 0
-        ? cloneCursor(a)!
-        : cloneCursor(b)!;
-}
-
-function getHistoryContinuationCursor(
-    localWindowStats: NegentropyWindowStats,
-    peerWindowStats: NegentropyWindowStats,
-): SyncStoreCursor | null {
-    let cursor: SyncStoreCursor | null = null;
-
-    if (localWindowStats.cappedByRecords && localWindowStats.lastCursor) {
-        cursor = cloneCursor(localWindowStats.lastCursor);
-    }
-
-    if (peerWindowStats.cappedByRecords && peerWindowStats.lastCursor) {
-        cursor = minCursor(cursor, peerWindowStats.lastCursor);
-    }
-
-    return cursor;
-}
-
-function normalizeEpochMsToSeconds(value: number | undefined): number | undefined {
-    if (typeof value !== 'number') {
-        return undefined;
-    }
-
-    return Math.floor(value / 1000);
 }
 
 function isValidSyncId(id: string): boolean {

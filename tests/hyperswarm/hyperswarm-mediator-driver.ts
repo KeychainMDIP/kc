@@ -524,15 +524,11 @@ export async function createMediatorDriver(options: MediatorDriverOptions) {
         const adapterA = await NegentropyAdapter.create({
             syncStore: storeA,
             frameSizeLimit: options.frameSizeLimit,
-            maxRecordsPerWindow,
-            maxRoundsPerSession,
             deferInitialBuild: true,
         });
         const adapterB = await NegentropyAdapter.create({
             syncStore: storeB,
             frameSizeLimit: options.frameSizeLimit,
-            maxRecordsPerWindow,
-            maxRoundsPerSession,
             deferInitialBuild: true,
         });
 

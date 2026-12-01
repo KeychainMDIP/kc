@@ -1871,7 +1871,6 @@ describe('Negentropy coordinator', () => {
         })));
         const adapter = await NegentropyAdapter.create({
             syncStore: store,
-            maxRecordsPerWindow: 16,
             deferInitialBuild: true,
         });
         const buildSnapshotForWindow = adapter.buildSnapshotForWindow.bind(adapter);

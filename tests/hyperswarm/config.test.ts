@@ -116,6 +116,14 @@ describe('hyperswarm config', () => {
         ).rejects.toThrow('Invalid KC_HYPR_EXPORT_INTERVAL; expected a positive integer');
     });
 
+    it.each([
+        'KC_HYPR_NEGENTROPY_MAX_RECORDS_PER_WINDOW',
+        'KC_HYPR_NEGENTROPY_MAX_ROUNDS_PER_SESSION',
+    ])('rejects zero for %s', async name => {
+        process.env[name] = '0';
+        await expect(importConfigIsolated()).rejects.toThrow(`Invalid ${name}; expected a positive integer`);
+    });
+
     it('uses an explicit Negentropy window size', async () => {
         process.env.KC_HYPR_NEGENTROPY_MAX_RECORDS_PER_WINDOW = '500';
 
