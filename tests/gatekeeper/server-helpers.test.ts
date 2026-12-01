@@ -459,6 +459,18 @@ describe('gatekeeper server helpers', () => {
     });
 
     it.each([
+        [{ cursor: 'next-page' }, 'checkpointCursor is required when continuing a snapshot'],
+        [{ checkpointCursor: 'snapshot-start' }, 'checkpointCursor is only valid when continuing a snapshot'],
+    ])('rejects incomplete snapshot cursor pairs: %p', (cursors, message) => {
+        expect(() => helpers.parseIndexExportRequest({ mode: 'snapshot', ...cursors })).toThrow(message);
+    });
+
+    it('preserves both cursors when continuing a snapshot', () => {
+        const request = { mode: 'snapshot', cursor: 'next-page', checkpointCursor: 'snapshot-start', limit: 10 };
+        expect(helpers.parseIndexExportRequest(request)).toStrictEqual(request);
+    });
+
+    it.each([
         [undefined, undefined], [null, undefined], [true, true], [false, false], ['true', true], ['false', false],
     ])('parses the optional history flag %p', (value, expected) => {
         expect(helpers.parseIndexExportRequest({ mode: 'changes', includeDIDHistories: value }))
