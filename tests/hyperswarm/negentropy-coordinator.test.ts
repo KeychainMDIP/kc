@@ -322,6 +322,44 @@ describe('Negentropy coordinator', () => {
 
             open = await startLocal();
             coordinator.reset();
+            const cursorSessionId = 'fixed-window-cursor';
+            await openRemote(open, cursorSessionId);
+            const continuation = {
+                ts: Math.floor(Date.parse(operation.signature.signed) / 1000),
+                id: operation.signature.hash,
+            };
+            outcomes.push({ nextMsg: new Uint8Array([1]), haveIds: [], needIds: [] });
+            await coordinator.handleMessage(peerKey, {
+                type: 'neg_msg', sessionId: cursorSessionId, windowSeq: 0, round: 1, frame: 'AA==', continuation,
+            });
+            expect(sent.at(-1)).toMatchObject({ type: 'neg_msg', sessionId: cursorSessionId, round: 2 });
+            const activeWindow = { sessionId: cursorSessionId, windowSeq: 0, round: 2 };
+            const invalidContinuations = [
+                [
+                    { ...activeWindow, type: 'neg_msg', frame: 'AA==', continuation: { ...continuation, id: 'a'.repeat(64) } },
+                    'neg_msg changes the active window continuation',
+                ],
+                [
+                    { ...activeWindow, type: 'neg_close', outcome: 'complete', continuation: { ...continuation, ts: continuation.ts + 1 } },
+                    'neg_close changes the active window continuation',
+                ],
+                [
+                    { ...open, ...activeWindow, windowSeq: 1, previousContinuation: null },
+                    'neg_open changes the previous window continuation',
+                ],
+            ] as const;
+            for (const [message, reason] of invalidContinuations) {
+                await coordinator.handleMessage(peerKey, message);
+                expect(onProtocolViolation).toHaveBeenLastCalledWith(peerKey, reason, connection);
+            }
+            expect(coordinator.getActiveSessionId(peerKey)).toBe(cursorSessionId);
+            onProtocolViolation.mockClear();
+            await coordinator.handleMessage(peerKey, {
+                ...activeWindow, type: 'neg_close', outcome: 'incomplete', continuation,
+            });
+            expect(onProtocolViolation).not.toHaveBeenCalled();
+            expect(coordinator.hasActiveSession(peerKey)).toBe(false);
+
             failedType = 'neg_msg';
             await openRemote(open, 'remote-frame-failure');
             expect(onSessionClosed).toHaveBeenLastCalledWith(peerKey, 'incomplete');
