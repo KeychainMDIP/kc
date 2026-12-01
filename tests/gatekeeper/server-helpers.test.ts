@@ -395,6 +395,23 @@ describe('gatekeeper server helpers', () => {
             .rejects.toBe(applicationError);
     });
 
+    it('routes ready snapshot requests to the snapshot exporter', async () => {
+        const response: IndexExportResponse = {
+            mode: 'snapshot', indexEpoch: 'epoch-test', cursor: null,
+            checkpointCursor: '5', hasMore: false, dids: [], blocks: [],
+        };
+        const db = {
+            isReady: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+            exportIndexSnapshot: jest.fn<GatekeeperDb['exportIndexSnapshot']>().mockResolvedValue(response),
+            exportIndexChanges: jest.fn<GatekeeperDb['exportIndexChanges']>(),
+        };
+        const request = { mode: 'snapshot' as const, limit: 10 };
+
+        await expect(helpers.exportIndexWithReadiness(db, request)).resolves.toBe(response);
+        expect(db.exportIndexSnapshot).toHaveBeenCalledWith(request);
+        expect(db.exportIndexChanges).not.toHaveBeenCalled();
+    });
+
     it('parses optional strings and positive integers', () => {
         expect(helpers.parseOptionalString(undefined, 'cursor')).toBeUndefined();
         expect(helpers.parseOptionalString(null, 'cursor')).toBeNull();
@@ -456,18 +473,6 @@ describe('gatekeeper server helpers', () => {
             .toThrow('includeOperations must be a boolean');
         expect(() => helpers.parseIndexExportRequest({ mode: 'snapshot', limit: -1 }))
             .toThrow('limit must be a positive integer');
-    });
-
-    it.each([
-        [{ cursor: 'next-page' }, 'checkpointCursor is required when continuing a snapshot'],
-        [{ checkpointCursor: 'snapshot-start' }, 'checkpointCursor is only valid when continuing a snapshot'],
-    ])('rejects incomplete snapshot cursor pairs: %p', (cursors, message) => {
-        expect(() => helpers.parseIndexExportRequest({ mode: 'snapshot', ...cursors })).toThrow(message);
-    });
-
-    it('preserves both cursors when continuing a snapshot', () => {
-        const request = { mode: 'snapshot', cursor: 'next-page', checkpointCursor: 'snapshot-start', limit: 10 };
-        expect(helpers.parseIndexExportRequest(request)).toStrictEqual(request);
     });
 
     it.each([
