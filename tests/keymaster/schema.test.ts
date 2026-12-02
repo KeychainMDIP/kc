@@ -3,7 +3,7 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError, UnknownIDError } from '@mdip/common/errors';
+import { UnknownIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { mockSchema } from './helper.ts';
 
@@ -67,23 +67,15 @@ describe('createSchema', () => {
     it('should throw an exception on create invalid schema', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            await keymaster.createSchema({ mock: 'not a schema' });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: schema');
-        }
+        await expect(keymaster.createSchema({ mock: 'not a schema' }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: schema');
     });
 
     it('should throw an exception on schema missing properties', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            await keymaster.createSchema({ "$schema": "http://json-schema.org/draft-07/schema#" });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: schema');
-        }
+        await expect(keymaster.createSchema({ "$schema": "http://json-schema.org/draft-07/schema#" }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: schema');
     });
 });
 
@@ -132,12 +124,7 @@ describe('getSchema', () => {
     it('should throw an exception on get invalid schema', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            await keymaster.getSchema('bogus');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.getSchema('bogus')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -156,12 +143,8 @@ describe('setSchema', () => {
         await keymaster.createId('Bob');
         const did = await keymaster.createSchema();
 
-        try {
-            await keymaster.setSchema(did, { mock: 'not a schema' });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: schema');
-        }
+        await expect(keymaster.setSchema(did, { mock: 'not a schema' }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: schema');
     });
 });
 
@@ -225,12 +208,8 @@ describe('createTemplate', () => {
     });
 
     it('should raise an exception when no DID provided', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.createTemplate();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: schemaId');
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.createTemplate())
+            .rejects.toHaveProperty('message', 'Invalid parameter: schemaId');
     });
 });
