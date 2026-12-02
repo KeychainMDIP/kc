@@ -1,3 +1,4 @@
+import { createWhitelistBlockList, isRateLimitWhitelistedRequest } from '@mdip/common/rate-limit';
 import express, { type RequestHandler } from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -21,11 +22,9 @@ import { childLogger } from '@mdip/common/logger';
 import ClusterClient from '@mdip/ipfs/cluster';
 import config from './config.js';
 import {
-    createWhitelistBlockList,
     DatabaseUnavailableError,
     databaseUnavailableResponse,
     exportIndexWithReadiness,
-    isRateLimitWhitelistedRequest,
     isGatekeeperReady,
     logRequest,
     parseIndexExportRequest,
@@ -88,7 +87,7 @@ if (config.gatekeeperTrustProxy) {
     app.set('trust proxy', true);
 }
 
-const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist);
+const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist, log);
 const rateLimitWindowUnit = config.rateLimitWindowUnit as keyof typeof rateLimitWindowUnits;
 const rateLimitWindowMs = config.rateLimitWindowValue * (rateLimitWindowUnits[rateLimitWindowUnit] ?? rateLimitWindowUnits.minute);
 

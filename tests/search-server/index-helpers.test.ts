@@ -1,13 +1,8 @@
-import { BlockList } from 'node:net';
 import { jest } from '@jest/globals';
 import DIDsDbMemory from '../../services/search-server/src/db/json-memory.ts';
 import { INDEX_SYNC_STATE_KEYS } from '../../services/search-server/src/DidIndexer.ts';
 import {
-    createWhitelistBlockList,
-    detectIpFamily,
     getSearchStatus,
-    isRateLimitWhitelistedRequest,
-    normalizeIp,
     parseNonNegativeInteger,
     parseOptionalBoolean,
     parseOptionalPositiveInteger,
@@ -15,8 +10,6 @@ import {
     resolveRequestDidPrefix,
     shouldSkipRateLimitPath,
 } from '../../services/search-server/src/index-helpers.ts';
-
-/* eslint-disable sonarjs/no-hardcoded-ip */
 
 describe('Search Server request DID prefix scope', () => {
     const allowed = ['did:test', 'did:mdip'];
@@ -47,40 +40,8 @@ describe('Search Server request DID prefix scope', () => {
 });
 
 describe('Search Server request helpers', () => {
-    it('normalizes loopback, mapped IPv4 and zone-qualified IPv6 addresses', () => {
-        expect(normalizeIp('::1')).toBe('127.0.0.1');
-        expect(normalizeIp('::ffff:192.0.2.10')).toBe('192.0.2.10');
-        expect(normalizeIp('fe80::1%eth0')).toBe('fe80::1');
-        expect(detectIpFamily('192.0.2.10')).toBe('ipv4');
-        expect(detectIpFamily('2001:db8::1')).toBe('ipv6');
-        expect(detectIpFamily('invalid')).toBeNull();
+    it('defines the configured time units', () => {
         expect(rateLimitWindowUnits).toEqual({ second: 1000, minute: 60_000, hour: 3_600_000 });
-    });
-
-    it('whitelists valid addresses and subnets while ignoring malformed entries', () => {
-        const whitelist = createWhitelistBlockList([
-            '127.0.0.1', '192.0.2.0/24', '2001:db8::/32',
-            'invalid', '198.51.100.0/bad', '198.51.100.0/99',
-        ]);
-        expect(isRateLimitWhitelistedRequest({ ip: '::1', socket: {} } as never, whitelist)).toBe(true);
-        expect(isRateLimitWhitelistedRequest({ ip: '', socket: { remoteAddress: '::ffff:192.0.2.10' } } as never, whitelist)).toBe(true);
-        expect(isRateLimitWhitelistedRequest({ socket: { remoteAddress: '2001:db8::1' } } as never, whitelist)).toBe(true);
-        expect(isRateLimitWhitelistedRequest({ ip: '198.51.100.1', socket: { remoteAddress: 'invalid' } } as never, whitelist)).toBe(false);
-        expect(isRateLimitWhitelistedRequest({ socket: {} } as never, whitelist)).toBe(false);
-    });
-
-    it('continues building a whitelist if the native address insertion fails', () => {
-        const insertion = jest.spyOn(BlockList.prototype, 'addAddress').mockImplementationOnce(() => {
-            throw new Error('native insertion failed');
-        });
-        try {
-            const whitelist = createWhitelistBlockList(['192.0.2.1', '192.0.2.2']);
-            expect(whitelist.check('192.0.2.1')).toBe(false);
-            expect(whitelist.check('192.0.2.2')).toBe(true);
-        }
-        finally {
-            insertion.mockRestore();
-        }
     });
 
     it('skips exact paths and descendants, not similarly named paths', () => {

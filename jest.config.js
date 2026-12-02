@@ -17,6 +17,7 @@ const config = {
         '^@mdip/common/env$': '<rootDir>/packages/common/src/env.ts',
         '^@mdip/common/errors$': '<rootDir>/packages/common/src/errors.ts',
         '^@mdip/common/utils$': '<rootDir>/packages/common/src/utils.ts',
+        '^@mdip/common/rate-limit$': '<rootDir>/packages/common/src/rate-limit.ts',
         '^@mdip/common/logger': '<rootDir>/packages/common/src/logger.ts',
         '^@mdip/gatekeeper$': '<rootDir>/packages/gatekeeper/src/gatekeeper.ts',
         '^@mdip/gatekeeper/types$': '<rootDir>/packages/gatekeeper/src/types.ts',
