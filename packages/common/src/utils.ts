@@ -82,3 +82,47 @@ export function waitForTimeout(ms: number, signal?: AbortSignal): Promise<void> 
         signal?.addEventListener('abort', abort, { once: true });
     });
 }
+
+export interface WaitUntilReadyOptions {
+    signal?: AbortSignal;
+    intervalSeconds?: number;
+    chatty?: boolean;
+    becomeChattyAfter?: number;
+    maxRetries?: number;
+}
+
+export async function waitForService(
+    options: WaitUntilReadyOptions,
+    isReady: (signal?: AbortSignal) => Promise<boolean>,
+    messages: {
+        connecting(): void;
+        waiting(): void;
+        ready(): void;
+        service: string;
+    },
+): Promise<void> {
+    const { intervalSeconds = 5, becomeChattyAfter = 0, maxRetries = 0 } = options;
+    let chatty = options.chatty ?? false;
+    let attempts = 0;
+    let ready = false;
+
+    if (chatty) messages.connecting();
+
+    while (!ready) {
+        ready = await isReady(options.signal);
+        attempts++;
+        if (!ready) {
+            if (maxRetries > 0 && attempts > maxRetries) {
+                throw new Error(`${messages.service} did not become ready after ${attempts} attempts`);
+            }
+            if (chatty) messages.waiting();
+            await waitForTimeout(intervalSeconds * 1000, options.signal);
+        }
+        if (!chatty && becomeChattyAfter > 0 && attempts > becomeChattyAfter) {
+            messages.connecting();
+            chatty = true;
+        }
+    }
+
+    if (chatty) messages.ready();
+}

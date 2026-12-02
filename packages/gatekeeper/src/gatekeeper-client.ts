@@ -1,6 +1,6 @@
 import axiosModule, { AxiosError, type AxiosInstance, type AxiosStatic } from 'axios';
 import { childLogger, createConsoleLogger, type LoggerLike } from '@mdip/common/logger';
-import { isRetryableHttpError, waitForTimeout } from '@mdip/common/utils';
+import { isRetryableHttpError, waitForService } from '@mdip/common/utils';
 import {
     BlockId,
     BlockInfo,
@@ -84,39 +84,12 @@ export default class GatekeeperClient implements GatekeeperInterface {
     }
 
     async waitUntilReady(options: GatekeeperClientOptions) {
-        let { intervalSeconds = 5, chatty = false, becomeChattyAfter = 0, maxRetries = 0 } = options;
-        let ready = false;
-        let retries = 0;
-
-        if (chatty) {
-            this.log.info(`Connecting to gatekeeper at ${this.API}`);
-        }
-
-        while (!ready) {
-            ready = await this.isReady(options.signal);
-
-            retries += 1;
-
-            if (!ready && maxRetries > 0 && retries > maxRetries) {
-                throw new Error(`Gatekeeper did not become ready after ${retries} attempts`);
-            }
-
-            if (!ready) {
-                if (chatty) {
-                    this.log.debug('Waiting for Gatekeeper to be ready...');
-                }
-                await waitForTimeout(intervalSeconds * 1000, options.signal);
-            }
-
-            if (!chatty && becomeChattyAfter > 0 && retries > becomeChattyAfter) {
-                this.log.info(`Connecting to gatekeeper at ${this.API}`);
-                chatty = true;
-            }
-        }
-
-        if (chatty) {
-            this.log.info('Gatekeeper service is ready!');
-        }
+        return waitForService(options, signal => this.isReady(signal), {
+            service: 'Gatekeeper',
+            connecting: () => this.log.info(`Connecting to gatekeeper at ${this.API}`),
+            waiting: () => this.log.debug('Waiting for Gatekeeper to be ready...'),
+            ready: () => this.log.info('Gatekeeper service is ready!'),
+        });
     }
 
     async listRegistries(): Promise<string[]> {

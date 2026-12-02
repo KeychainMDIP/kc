@@ -7,7 +7,7 @@ import {
 
 import axiosModule, { AxiosError, type AxiosInstance, type AxiosStatic } from 'axios';
 import { childLogger, createConsoleLogger, type LoggerLike } from '@mdip/common/logger';
-import { isRetryableHttpError, waitForTimeout } from '@mdip/common/utils';
+import { isRetryableHttpError, waitForService } from '@mdip/common/utils';
 
 const VERSION = '/api/v1';
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -65,39 +65,12 @@ export default class SearchClient implements SearchEngine {
     }
 
     async waitUntilReady(options: WaitUntilReadyOptions = {}): Promise<void> {
-        let { intervalSeconds = 5, chatty = false, becomeChattyAfter = 0, maxRetries = 0 } = options;
-        let ready = false;
-        let retries = 0;
-
-        if (chatty) {
-            this.log.info(`Connecting to Search-server at ${this.API}`);
-        }
-
-        while (!ready) {
-            ready = await this.isReady(options.signal);
-
-            retries += 1;
-
-            if (!ready && maxRetries > 0 && retries > maxRetries) {
-                throw new Error(`Search Server did not become ready after ${retries} attempts`);
-            }
-
-            if (!ready) {
-                if (chatty) {
-                    this.log.debug('Waiting for Search-server to be ready...');
-                }
-                await waitForTimeout(intervalSeconds * 1000, options.signal);
-            }
-
-            if (!chatty && becomeChattyAfter > 0 && retries > becomeChattyAfter) {
-                this.log.info(`Connecting to Search-server at ${this.API}`);
-                chatty = true;
-            }
-        }
-
-        if (chatty) {
-            this.log.info('Search-server is ready!');
-        }
+        return waitForService(options, signal => this.isReady(signal), {
+            service: 'Search Server',
+            connecting: () => this.log.info(`Connecting to Search-server at ${this.API}`),
+            waiting: () => this.log.debug('Waiting for Search-server to be ready...'),
+            ready: () => this.log.info('Search-server is ready!'),
+        });
     }
 
     async isReady(signal?: AbortSignal): Promise<boolean> {

@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals';
-import { isRetryableHttpError, waitForTimeout } from '@mdip/common/utils';
+import { isRetryableHttpError, waitForService, waitForTimeout } from '@mdip/common/utils';
 
 describe('isRetryableHttpError', () => {
     it.each([408, 425, 429, 500, 502, 503, 504])(
@@ -51,4 +51,16 @@ describe('waitForTimeout', () => {
 
         await expect(waitForTimeout(60_000, signal)).rejects.toMatchObject({ name: 'AbortError' });
     });
+});
+
+it('announces readiness when the successful probe crosses the logging threshold', async () => {
+    const events: string[] = [];
+    const probe = jest.fn<() => Promise<boolean>>().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    await waitForService({ intervalSeconds: 0, becomeChattyAfter: 1, maxRetries: 1 }, probe, {
+        service: 'test',
+        connecting: () => events.push('connecting'),
+        waiting: () => events.push('waiting'),
+        ready: () => events.push('ready'),
+    });
+    expect(events).toEqual(['connecting', 'ready']);
 });
