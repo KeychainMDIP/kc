@@ -2,7 +2,6 @@ import CipherNode from '@mdip/cipher/node';
 import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
 import DbSqlite from '@mdip/gatekeeper/db/sqlite.ts';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import fs from 'fs';
 import os from 'os';
@@ -109,13 +108,8 @@ describe('getQueue', () => {
     });
 
     it('should throw an exception if invalid registry', async () => {
-        try {
-            await gatekeeper.getQueue('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: registry=mock');
-        }
+        await expect(gatekeeper.getQueue('mock'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: registry=mock');
     });
 });
 
@@ -265,11 +259,7 @@ describe('clearQueue', () => {
     });
 
     it('should throw an exception if invalid registry', async () => {
-        try {
-            await gatekeeper.clearQueue('mock', []);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: registry=mock');
-        }
+        await expect(gatekeeper.clearQueue('mock', []))
+            .rejects.toHaveProperty('message', 'Invalid parameter: registry=mock');
     });
 });

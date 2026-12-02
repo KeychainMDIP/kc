@@ -5,7 +5,7 @@ import { jest } from '@jest/globals';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { InvalidDIDError, ExpectedExceptionError, UnknownIDError } from '@mdip/common/errors';
+import { InvalidDIDError, UnknownIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { mockSchema } from './helper.ts';
 
@@ -215,46 +215,18 @@ describe('createResponse', () => {
     it('should throw an exception on invalid challenge', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing args
-            await keymaster.createResponse();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing args
+        await expect(keymaster.createResponse()).rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            await keymaster.createResponse('mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.createResponse('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
 
-        try {
-            await keymaster.createResponse('did:mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(InvalidDIDError.type);
-        }
+        await expect(keymaster.createResponse('did:mock')).rejects.toHaveProperty('type', InvalidDIDError.type);
 
-        try {
-            await keymaster.createResponse('did:mock', { retries: 10, delay: 10 });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(InvalidDIDError.type);
-        }
+        await expect(keymaster.createResponse('did:mock', { retries: 10, delay: 10 }))
+            .rejects.toHaveProperty('type', InvalidDIDError.type);
 
-        try {
-            await keymaster.createResponse(alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: challengeDID');
-        }
+        await expect(keymaster.createResponse(alice))
+            .rejects.toHaveProperty('message', 'Invalid parameter: challengeDID');
     });
 });
 
@@ -1442,46 +1414,18 @@ describe('verifyResponse', () => {
     it('should raise exception on invalid parameter', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing args
-            await keymaster.verifyResponse();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing args
+        await expect(keymaster.verifyResponse()).rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            await keymaster.verifyResponse(alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: did not encrypted');
-        }
+        await expect(keymaster.verifyResponse(alice))
+            .rejects.toHaveProperty('message', 'Invalid parameter: did not encrypted');
 
-        try {
-            await keymaster.verifyResponse('mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.verifyResponse('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
 
-        try {
-            await keymaster.verifyResponse('did:mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(InvalidDIDError.type);
-        }
+        await expect(keymaster.verifyResponse('did:mock')).rejects.toHaveProperty('type', InvalidDIDError.type);
 
-        try {
-            await keymaster.verifyResponse('did:mock', { retries: 10, delay: 10 });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(InvalidDIDError.type);
-        }
+        await expect(keymaster.verifyResponse('did:mock', { retries: 10, delay: 10 }))
+            .rejects.toHaveProperty('type', InvalidDIDError.type);
     });
 });
 
@@ -1577,13 +1521,8 @@ describe('challenge receipts', () => {
         await keymaster.setCurrentId('Victor');
         const verification = await keymaster.verifyResponse(responseDID);
 
-        try {
-            await keymaster.publishChallengeReceipts(responseDID, { verification });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: verification.match');
-        }
+        await expect(keymaster.publishChallengeReceipts(responseDID, { verification }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: verification.match');
     });
 
     it('should reject malformed receipt inputs', async () => {
@@ -1619,105 +1558,75 @@ describe('challenge receipts', () => {
             verification: emptyVerification,
         })).resolves.toStrictEqual([]);
 
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', {
-                verification: {
-                    ...verification,
-                    responseNonce: undefined,
-                },
-            });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: response.responseNonce');
-        }
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', {
+            verification: {
+                ...verification,
+                responseNonce: undefined,
+            },
+        }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: response.responseNonce');
 
         const resolveDID = jest.spyOn(keymaster, 'resolveDID')
             .mockResolvedValueOnce({ didDocument: {} } as any);
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', { verification });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: requesterDid');
-        }
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', { verification }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: requesterDid');
         resolveDID.mockRestore();
 
         const resolveAsset = jest.spyOn(keymaster, 'resolveAsset')
             .mockResolvedValueOnce(null);
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', { verification });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: challengeDID');
-        }
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', { verification }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: challengeDID');
         resolveAsset.mockRestore();
 
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', {
-                verification: {
-                    ...verification,
-                    vps: undefined,
-                },
-            });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: verification.vps');
-        }
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', {
+            verification: {
+                ...verification,
+                vps: undefined,
+            },
+        }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: verification.vps');
 
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', {
-                verification: {
-                    challenge: emptyChallengeDID,
-                    credentials: [],
-                    requested: 0,
-                    fulfilled: 0,
-                    match: true,
-                    responseNonce: 'mock-nonce',
-                    vps: [{} as any],
-                },
-            });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: verification.vps');
-        }
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', {
+            verification: {
+                challenge: emptyChallengeDID,
+                credentials: [],
+                requested: 0,
+                fulfilled: 0,
+                match: true,
+                responseNonce: 'mock-nonce',
+                vps: [{} as any],
+            },
+        }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: verification.vps');
 
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', {
-                verification: {
-                    challenge: emptyChallengeDID,
-                    credentials: [],
-                    requested: 0,
-                    fulfilled: 0,
-                    match: true,
-                    responseNonce: 'mock-nonce',
-                    vps: [
-                        {
-                            '@context': ['https://www.w3.org/ns/credentials/v2'],
-                            type: ['VerifiableCredential'],
-                            issuer: victor,
-                            validFrom: '2026-01-01T00:00:00.000Z',
-                            credentialSubject: {
-                                id: victor,
-                            },
-                            signature: {
-                                signer: victor,
-                                signed: '2026-01-01T00:00:00.000Z',
-                                hash: 'mock-hash',
-                                value: 'mock-signature',
-                            },
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', {
+            verification: {
+                challenge: emptyChallengeDID,
+                credentials: [],
+                requested: 0,
+                fulfilled: 0,
+                match: true,
+                responseNonce: 'mock-nonce',
+                vps: [
+                    {
+                        '@context': ['https://www.w3.org/ns/credentials/v2'],
+                        type: ['VerifiableCredential'],
+                        issuer: victor,
+                        validFrom: '2026-01-01T00:00:00.000Z',
+                        credentialSubject: {
+                            id: victor,
                         },
-                    ],
-                },
-            });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: verification.vps.type');
-        }
+                        signature: {
+                            signer: victor,
+                            signed: '2026-01-01T00:00:00.000Z',
+                            hash: 'mock-hash',
+                            value: 'mock-signature',
+                        },
+                    },
+                ],
+            },
+        }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: verification.vps.type');
     });
 
     it('should reject invalid receipt publish options', async () => {
@@ -1747,16 +1656,11 @@ describe('challenge receipts', () => {
             vps: [vp, vp],
         };
 
-        try {
-            await keymaster.publishChallengeReceipts('did:mock:response', {
-                verification,
-                name: 'mock-receipt',
-            });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.name');
-        }
+        await expect(keymaster.publishChallengeReceipts('did:mock:response', {
+            verification,
+            name: 'mock-receipt',
+        }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: options.name');
     });
 
     it('should only allow the challenge requester to publish receipts', async () => {
@@ -1790,12 +1694,7 @@ describe('challenge receipts', () => {
 
         await keymaster.setCurrentId('Carol');
 
-        try {
-            await keymaster.publishChallengeReceipts(responseDID, { verification });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: requesterDid');
-        }
+        await expect(keymaster.publishChallengeReceipts(responseDID, { verification }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: requesterDid');
     });
 });

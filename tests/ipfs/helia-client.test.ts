@@ -1,7 +1,6 @@
 import mockFs from 'mock-fs';
 import cluster from 'node:cluster';
 import HeliaClient from '@mdip/ipfs/helia';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 
 async function withMockBlockstore(testFn: () => Promise<void>) {
     mockFs({});
@@ -114,14 +113,7 @@ describe('getJSON', () => {
         const ipfs = new HeliaClient();
         const cid = await ipfs.addJSON(mockData);
 
-        try {
-            await ipfs.getJSON(cid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Not connected');
-        }
+        await expect(ipfs.getJSON(cid)).rejects.toHaveProperty('message', 'Not connected');
     });
 });
 
@@ -182,13 +174,7 @@ describe('getText', () => {
         const ipfs = new HeliaClient();
         const cid = await ipfs.addText(mockData);
 
-        try {
-            await ipfs.getText(cid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Not connected');
-        }
+        await expect(ipfs.getText(cid)).rejects.toHaveProperty('message', 'Not connected');
     });
 });
 
@@ -250,12 +236,6 @@ describe('getData', () => {
         const ipfs = new HeliaClient();
         const cid = await ipfs.addData(mockData);
 
-        try {
-            await ipfs.getData(cid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Not connected');
-        }
+        await expect(ipfs.getData(cid)).rejects.toHaveProperty('message', 'Not connected');
     });
 });

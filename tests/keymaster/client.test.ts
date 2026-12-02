@@ -2,7 +2,6 @@ import { jest } from '@jest/globals';
 import nock from 'nock';
 import KeymasterClient from '@mdip/keymaster/client';
 import SearchClient from '../../packages/keymaster/src/search-client.ts';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import {Seed, WalletEncFile, WalletFile} from "@mdip/keymaster/types";
 
 const KeymasterURL = 'http://keymaster.org';
@@ -390,13 +389,7 @@ describe('loadWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.loadWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.loadWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 
     it('should throw raw error on loadWallet network error', async () => {
@@ -406,13 +399,8 @@ describe('loadWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.loadWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toMatch(/mock network failure/i);
-        }
+        await expect(keymaster.loadWallet())
+            .rejects.toHaveProperty('message', expect.stringMatching(/mock network failure/i));
     });
 });
 
@@ -437,13 +425,7 @@ describe('saveWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.saveWallet(mockWallet);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.saveWallet(mockWallet)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -468,13 +450,7 @@ describe('newWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.newWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.newWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -497,13 +473,7 @@ describe('backupWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.backupWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.backupWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -540,13 +510,7 @@ describe('recoverWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.recoverWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.recoverWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -569,13 +533,7 @@ describe('checkWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.checkWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.checkWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -598,13 +556,7 @@ describe('fixWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.fixWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.fixWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -629,13 +581,7 @@ describe('decryptMnemonic', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.decryptMnemonic();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.decryptMnemonic()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -660,13 +606,7 @@ describe('listRegistries', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listRegistries();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listRegistries()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -691,13 +631,7 @@ describe('getCurrentId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getCurrentId();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getCurrentId()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -722,13 +656,7 @@ describe('setCurrentId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.setCurrentId(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.setCurrentId(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -753,13 +681,7 @@ describe('listIds', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listIds();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listIds()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -782,13 +704,7 @@ describe('rotateKeys', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.rotateKeys();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.rotateKeys()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -816,13 +732,8 @@ describe('encryptMessage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.encryptMessage(mockMessage, mockReceiver, mockOptions);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.encryptMessage(mockMessage, mockReceiver, mockOptions))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -848,13 +759,7 @@ describe('decryptMessage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.decryptMessage(mockDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.decryptMessage(mockDid)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -882,13 +787,8 @@ describe('encryptJSON', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.encryptJSON(mockJSON, mockReceiver, mockOptions);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.encryptJSON(mockJSON, mockReceiver, mockOptions))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -914,13 +814,7 @@ describe('decryptJSON', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.decryptJSON(mockDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.decryptJSON(mockDid)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -947,13 +841,8 @@ describe('createId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createId(mockName, mockOptions);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createId(mockName, mockOptions))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -978,13 +867,7 @@ describe('removeId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeId(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeId(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1010,13 +893,8 @@ describe('renameId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.renameId(mockOldName, mockNewName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.renameId(mockOldName, mockNewName))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1057,13 +935,7 @@ describe('backupId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.backupId(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.backupId(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1088,13 +960,7 @@ describe('recoverId', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.recoverId(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.recoverId(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1119,13 +985,7 @@ describe('listNames', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listNames();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listNames()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1151,14 +1011,8 @@ describe('addName', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.addName(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.addName(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1184,13 +1038,7 @@ describe('getName', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getName(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getName(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1215,13 +1063,7 @@ describe('removeName', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeName(mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeName(mockName)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1258,13 +1100,7 @@ describe('resolveDID', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.resolveDID(mockDID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.resolveDID(mockDID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1289,13 +1125,7 @@ describe('revokeDID', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.revokeDID(mockDID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.revokeDID(mockDID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1321,13 +1151,7 @@ describe('createAsset', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createAsset(mockAsset);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createAsset(mockAsset)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1353,13 +1177,7 @@ describe('listAssets', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listAssets();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listAssets()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1401,13 +1219,8 @@ describe('resolveAsset', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.resolveAsset(mockAssetId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.resolveAsset(mockAssetId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1433,13 +1246,8 @@ describe('updateAsset', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updateAsset(mockAssetId, mockAsset);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updateAsset(mockAssetId, mockAsset))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1465,13 +1273,7 @@ describe('cloneAsset', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.cloneAsset(mockDID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.cloneAsset(mockDID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1497,13 +1299,8 @@ describe('transferAsset', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.transferAsset(mockDID, controller);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.transferAsset(mockDID, controller))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1528,13 +1325,7 @@ describe('createChallenge', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createChallenge();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createChallenge()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1560,13 +1351,8 @@ describe('createResponse', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createResponse(mockChallenge);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createResponse(mockChallenge))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1606,13 +1392,8 @@ describe('verifyResponse', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.verifyResponse(mockResponse);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.verifyResponse(mockResponse))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1638,13 +1419,8 @@ describe('publishChallengeReceipts', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.publishChallengeReceipts(mockResponse);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.publishChallengeReceipts(mockResponse))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1670,13 +1446,7 @@ describe('createGroup', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createGroup(mockGroup);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createGroup(mockGroup)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1702,13 +1472,7 @@ describe('getGroup', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getGroup(mockGroupId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getGroup(mockGroupId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1734,13 +1498,8 @@ describe('addGroupMember', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.addGroupMember(mockGroupId, mockMember);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.addGroupMember(mockGroupId, mockMember))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1766,13 +1525,8 @@ describe('removeGroupMember', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeGroupMember(mockGroupId, mockMemberId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeGroupMember(mockGroupId, mockMemberId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1798,13 +1552,7 @@ describe('testGroup', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.testGroup(mockGroupId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.testGroup(mockGroupId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1841,13 +1589,7 @@ describe('listGroups', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listGroups();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listGroups()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1873,13 +1615,7 @@ describe('createSchema', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createSchema(mockSchema);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createSchema(mockSchema)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1905,13 +1641,7 @@ describe('getSchema', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getSchema(mockSchemaId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getSchema(mockSchemaId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1937,13 +1667,8 @@ describe('setSchema', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.setSchema(mockSchemaId, mockSchema);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.setSchema(mockSchemaId, mockSchema))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1968,13 +1693,7 @@ describe('testSchema', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.testSchema(mockSchemaId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.testSchema(mockSchemaId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2011,13 +1730,7 @@ describe('listSchemas', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listSchemas();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listSchemas()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2043,13 +1756,7 @@ describe('createTemplate', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createTemplate(mockDID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createTemplate(mockDID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2074,13 +1781,7 @@ describe('testAgent', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.testAgent(mockAgentId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.testAgent(mockAgentId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2106,14 +1807,8 @@ describe('bindCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing args
-            await keymaster.bindCredential();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        // @ts-expect-error Testing invalid usage, missing args
+        await expect(keymaster.bindCredential()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2156,13 +1851,8 @@ describe('issueCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.issueCredential(mockCredential);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.issueCredential(mockCredential))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2188,13 +1878,8 @@ describe('sendCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.sendCredential(mockCredential);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.sendCredential(mockCredential))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2219,13 +1904,8 @@ describe('updateCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updateCredential(mockCredentialId, mockCredential);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updateCredential(mockCredentialId, mockCredential))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2251,13 +1931,7 @@ describe('listCredentials', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listCredentials();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listCredentials()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2282,13 +1956,8 @@ describe('acceptCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.acceptCredential(mockDID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.acceptCredential(mockDID))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2314,13 +1983,8 @@ describe('getCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getCredential(mockCredentialId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getCredential(mockCredentialId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2345,13 +2009,8 @@ describe('removeCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeCredential(mockCredentialId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeCredential(mockCredentialId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2376,13 +2035,8 @@ describe('publishCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.publishCredential(mockCredentialId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.publishCredential(mockCredentialId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2407,13 +2061,8 @@ describe('unpublishCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.unpublishCredential(mockCredentialId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.unpublishCredential(mockCredentialId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2439,13 +2088,7 @@ describe('listIssued', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listIssued();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listIssued()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2470,13 +2113,8 @@ describe('revokeCredential', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.revokeCredential(mockCredentialId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.revokeCredential(mockCredentialId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2501,13 +2139,7 @@ describe('pollTemplate', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.pollTemplate();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.pollTemplate()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2544,13 +2176,7 @@ describe('createPoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createPoll(mockPoll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createPoll(mockPoll)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2576,13 +2202,7 @@ describe('getPoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getPoll(mockPollId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getPoll(mockPollId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2608,13 +2228,7 @@ describe('viewPoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.viewPoll(mockPollId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.viewPoll(mockPollId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2641,13 +2255,8 @@ describe('votePoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.votePoll(mockPollId, mockVote);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.votePoll(mockPollId, mockVote))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2672,13 +2281,7 @@ describe('updatePoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updatePoll(mockBallot);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updatePoll(mockBallot)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2703,13 +2306,7 @@ describe('publishPoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.publishPoll(mockPollId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.publishPoll(mockPollId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2734,13 +2331,8 @@ describe('unpublishPoll', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.unpublishPoll(mockPollId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.unpublishPoll(mockPollId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2766,13 +2358,7 @@ describe('createImage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createImage(mockImage);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createImage(mockImage)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2798,13 +2384,8 @@ describe('updateImage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updateImage(mockDID, mockImage);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updateImage(mockDID, mockImage))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2830,13 +2411,7 @@ describe('getImage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getImage(mockImageId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getImage(mockImageId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2861,13 +2436,7 @@ describe('testImage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.testImage(mockImageId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.testImage(mockImageId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2893,13 +2462,8 @@ describe('createDocument', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createDocument(mockDocument);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createDocument(mockDocument))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2925,13 +2489,8 @@ describe('updateDocument', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updateDocument(mockDID, mockDocument);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updateDocument(mockDID, mockDocument))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2957,13 +2516,8 @@ describe('getDocument', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getDocument(mockDocumentId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getDocument(mockDocumentId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -2988,13 +2542,8 @@ describe('testDocument', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.testDocument(mockDocumentId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.testDocument(mockDocumentId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3019,13 +2568,7 @@ describe('createGroupVault', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createGroupVault();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createGroupVault()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3064,13 +2607,8 @@ describe('getGroupVault', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getGroupVault(mockVaultId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getGroupVault(mockVaultId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3095,13 +2633,8 @@ describe('testGroupVault', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.testGroupVault(mockVaultId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.testGroupVault(mockVaultId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3127,13 +2660,8 @@ describe('addGroupVaultMember', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.addGroupVaultMember(mockVaultId, mockMember);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.addGroupVaultMember(mockVaultId, mockMember))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3159,13 +2687,8 @@ describe('removeGroupVaultMember', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeGroupVaultMember(mockVaultId, mockMember);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeGroupVaultMember(mockVaultId, mockMember))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3192,13 +2715,8 @@ describe('listGroupVaultMembers', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listGroupVaultMembers(mockVaultId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listGroupVaultMembers(mockVaultId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3225,13 +2743,8 @@ describe('addGroupVaultItem', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.addGroupVaultItem(mockVaultId, mockName, mockBuffer);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.addGroupVaultItem(mockVaultId, mockName, mockBuffer))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3257,13 +2770,8 @@ describe('removeGroupVaultItem', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeGroupVaultItem(mockVaultId, mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeGroupVaultItem(mockVaultId, mockName))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3302,13 +2810,8 @@ describe('listGroupVaultItems', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listGroupVaultItems(mockVaultId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listGroupVaultItems(mockVaultId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3370,13 +2873,8 @@ describe('getGroupVaultItem', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getGroupVaultItem(mockVaultId, mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getGroupVaultItem(mockVaultId, mockName))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3402,13 +2900,7 @@ describe('createDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createDmail(mockDmail);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createDmail(mockDmail)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3431,13 +2923,8 @@ describe('updateDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updateDmail(mockDmailId, mockDmail);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updateDmail(mockDmailId, mockDmail))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3462,13 +2949,7 @@ describe('sendDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.sendDmail(mockDmailId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.sendDmail(mockDmailId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3491,13 +2972,8 @@ describe('fileDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.fileDmail(mockDmailId, ['sent']);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.fileDmail(mockDmailId, ['sent']))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3520,13 +2996,7 @@ describe('removeDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeDmail(mockDmailId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeDmail(mockDmailId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3553,13 +3023,8 @@ describe('addDmailAttachment', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.addDmailAttachment(mockDmailId, mockName, mockBuffer);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.addDmailAttachment(mockDmailId, mockName, mockBuffer))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3585,13 +3050,8 @@ describe('removeDmailAttachment', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.removeDmailAttachment(mockDmailId, mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.removeDmailAttachment(mockDmailId, mockName))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3630,13 +3090,8 @@ describe('listDmailAttachments', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listDmailAttachments(mockDmailId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listDmailAttachments(mockDmailId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3685,13 +3140,8 @@ describe('getDmailAttachment', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getDmailAttachment(mockVaultId, mockName);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getDmailAttachment(mockVaultId, mockName))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3714,13 +3164,7 @@ describe('importDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.importDmail(mockDmailId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.importDmail(mockDmailId)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3756,13 +3200,8 @@ describe('getDmailMessage', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.getDmailMessage(mockDmailId);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.getDmailMessage(mockDmailId))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3787,13 +3226,7 @@ describe('listDmail', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.listDmail();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.listDmail()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3819,13 +3252,7 @@ describe('createNotice', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.createNotice(mockNotice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.createNotice(mockNotice)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3848,13 +3275,8 @@ describe('updateNotice', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.updateNotice(mockNoticeId, mockNotice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.updateNotice(mockNoticeId, mockNotice))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3877,13 +3299,7 @@ describe('refreshNotices', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.refreshNotices();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.refreshNotices()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -3918,12 +3334,6 @@ describe('exportEncryptedWallet', () => {
 
         const keymaster = await KeymasterClient.create({ url: KeymasterURL });
 
-        try {
-            await keymaster.exportEncryptedWallet();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(keymaster.exportEncryptedWallet()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
