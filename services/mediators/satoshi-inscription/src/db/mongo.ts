@@ -1,15 +1,22 @@
 import { MongoClient, Db, Collection } from 'mongodb';
+import { MediatorDb } from '../types.js';
 import AbstractDB from "./abstract-db.js";
 
-export default class JsonMongo<State extends object> extends AbstractDB<State> {
+export default class JsonMongo extends AbstractDB {
     private client: MongoClient;
     private readonly dbName: string;
     private readonly collectionName: string;
     private db?: Db;
-    private collection?: Collection;
+    private collection?: Collection<MediatorDb>;
 
-    constructor(registry: string, defaultDb: () => State) {
-        super(defaultDb);
+    static async create(registry: string): Promise<JsonMongo> {
+        const json = new JsonMongo(registry);
+        await json.connect();
+        return json;
+    }
+
+    constructor(registry: string) {
+        super();
         const url = process.env.KC_MONGODB_URL || 'mongodb://localhost:27017';
         this.client = new MongoClient(url);
         this.dbName = 'sat-mediator';
@@ -28,19 +35,19 @@ export default class JsonMongo<State extends object> extends AbstractDB<State> {
         this.db = undefined;
     }
 
-    async saveDb(data: State): Promise<boolean> {
+    async saveDb(data: MediatorDb): Promise<boolean> {
         if (!this.collection) {
-            throw new Error('Not connected to MongoDB. Call connect() first.')
+            throw new Error('Not connected to MongoDB. Call connect() first or use JsonMongo.create().')
         }
         await this.collection.replaceOne({}, data, { upsert: true });
         return true;
     }
 
-    async loadDb(): Promise<State | null> {
+    async loadDb(): Promise<MediatorDb | null> {
         if (!this.collection) {
-            throw new Error('Not connected to MongoDB. Call connect() first.')
+            throw new Error('Not connected to MongoDB. Call connect() first or use JsonMongo.create().')
         }
         const db = await this.collection.findOne({});
-        return db as State | null;
+        return db || null;
     }
 }

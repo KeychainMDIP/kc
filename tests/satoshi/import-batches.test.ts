@@ -8,12 +8,13 @@ import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import type { GatekeeperEvent, Operation } from '@mdip/gatekeeper/types';
 import type { DiscoveredItem } from '../../services/mediators/satoshi/src/types.ts';
 import type { DiscoveredInscribedItem } from '../../services/mediators/satoshi-inscription/src/types.ts';
-import { importEventBatch } from '../../packages/satoshi-mediator/src/import-batch.ts';
+import { importEventBatch as importSatoshiBatch } from '../../services/mediators/satoshi/src/import-batch.ts';
+import { importEventBatch as importInscriptionBatch } from '../../services/mediators/satoshi-inscription/src/import-batch.ts';
 import TestHelper from '../gatekeeper/helper.ts';
 
 const implementations = [
-    ['satoshi', 'satoshi-mediator.ts', 'TBTC'],
-    ['satoshi-inscription', 'inscription-mediator.ts', 'BTC-Inscription'],
+    ['satoshi', 'satoshi-mediator.ts', 'TBTC', importSatoshiBatch],
+    ['satoshi-inscription', 'inscription-mediator.ts', 'BTC-Inscription', importInscriptionBatch],
 ] as const;
 
 // Execute the private production import functions without starting RPC clients or process handlers.
@@ -42,7 +43,7 @@ function loadImportFunctions(
     }) as () => Promise<boolean>;
 }
 
-describe.each(implementations)('%s discovered batch import', (directory, filename, registry) => {
+describe.each(implementations)('%s discovered batch import', (directory, filename, registry, importEventBatch) => {
     it('keeps a shutdown-aborted import retryable after restart', async () => {
         const operation = { type: 'create' } as Operation;
         const events: GatekeeperEvent[] = [{

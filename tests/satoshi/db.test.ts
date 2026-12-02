@@ -1,8 +1,7 @@
-import AbstractDB from '../../packages/satoshi-mediator/src/db/abstract-db.ts';
+import AbstractDB from '../../services/mediators/satoshi/src/db/abstract-db.ts';
+import { MediatorDb } from '../../services/mediators/satoshi/src/types.ts';
 
-type MediatorDb = { height: number };
-
-class TestDB extends AbstractDB<MediatorDb> {
+class TestDB extends AbstractDB {
     data: MediatorDb | null = null;
     disconnected = false;
     disconnectCount = 0;
@@ -24,7 +23,7 @@ class TestDB extends AbstractDB<MediatorDb> {
 
 describe('Satoshi mediator database lifecycle', () => {
     it('waits for an active update before disconnecting', async () => {
-        const db = new TestDB(() => ({ height: 0 }));
+        const db = new TestDB();
         let release!: () => void;
         const blocked = new Promise<void>(resolve => { release = resolve; });
         const update = db.updateDb(async data => {
@@ -45,7 +44,7 @@ describe('Satoshi mediator database lifecycle', () => {
     });
 
     it('does not accept updates after shutdown begins', async () => {
-        const db = new TestDB(() => ({ height: 0 }));
+        const db = new TestDB();
         const stopping = db.stop();
 
         await expect(db.updateDb(data => { data.height = 42; }))

@@ -12,7 +12,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate-openapi": "node swaggerConf.js",
     "lint": "eslint eslint.config.mjs jest.config.js swaggerConf.js apps demo packages scripts services tests",
-    "build": "npm run build -w @mdip/common -w @mdip/ipfs -w @mdip/cipher -w @mdip/gatekeeper -w @mdip/keymaster -w @mdip/inscription -w @mdip/satoshi-mediator"
+    "build": "npm run build -w @mdip/common -w @mdip/ipfs -w @mdip/cipher -w @mdip/gatekeeper -w @mdip/keymaster -w @mdip/inscription"
   },
   "author": "",
   "license": "ISC",

@@ -1,13 +1,20 @@
 import sqlite3 from 'sqlite3';
 import { open, Database } from 'sqlite';
+import { MediatorDb } from '../types.js';
 import AbstractDB from "./abstract-db.js";
 
-export default class JsonSQLite<State extends object> extends AbstractDB<State> {
+export default class JsonSQLite extends AbstractDB {
     private readonly fileName: string;
     private db?: Database;
 
-    constructor(registry: string, defaultDb: () => State, dataFolder = 'data') {
-        super(defaultDb);
+    static async create(registry: string, dataFolder = 'data'): Promise<JsonSQLite> {
+        const json = new JsonSQLite(registry, dataFolder);
+        await json.connect();
+        return json;
+    }
+
+    constructor(registry: string, dataFolder = 'data') {
+        super();
         this.fileName = `${dataFolder}/${registry}-mediator.db`;
     }
 
@@ -32,7 +39,7 @@ export default class JsonSQLite<State extends object> extends AbstractDB<State> 
         }
     }
 
-    async saveDb(data: State): Promise<boolean> {
+    async saveDb(data: MediatorDb): Promise<boolean> {
         if (!this.db) {
             throw new Error('SQLite database is not connected. Call connect() first.');
         }
@@ -41,7 +48,7 @@ export default class JsonSQLite<State extends object> extends AbstractDB<State> 
         return true;
     }
 
-    async loadDb(): Promise<State | null> {
+    async loadDb(): Promise<MediatorDb | null> {
         if (!this.db) {
             throw new Error('SQLite database is not connected. Call connect() first.');
         }
@@ -51,6 +58,6 @@ export default class JsonSQLite<State extends object> extends AbstractDB<State> 
             return null;
         }
 
-        return JSON.parse(row.data) as State;
+        return JSON.parse(row.data) as MediatorDb;
     }
 }

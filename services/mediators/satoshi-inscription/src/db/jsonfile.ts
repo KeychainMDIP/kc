@@ -1,17 +1,18 @@
 import fs from 'fs';
+import { MediatorDb } from '../types.js';
 import AbstractDB from "./abstract-db.js";
 
-export default class JsonFile<State extends object> extends AbstractDB<State> {
+export default class JsonFile extends AbstractDB {
     private readonly dataFolder: string;
     private readonly fileName: string;
 
-    constructor(registry: string, defaultDb: () => State, dataFolder = 'data') {
-        super(defaultDb);
+    constructor(registry: string, dataFolder = 'data') {
+        super();
         this.dataFolder = dataFolder;
         this.fileName = `${dataFolder}/${registry}-mediator.json`;
     }
 
-    async saveDb(data: State): Promise<boolean> {
+    async saveDb(data: MediatorDb): Promise<boolean> {
         if (!fs.existsSync(this.dataFolder)) {
             fs.mkdirSync(this.dataFolder, { recursive: true });
         }
@@ -22,12 +23,12 @@ export default class JsonFile<State extends object> extends AbstractDB<State> {
         return true;
     }
 
-    async loadDb(): Promise<State | null> {
+    async loadDb(): Promise<MediatorDb | null> {
         if (!fs.existsSync(this.fileName)) {
             return null;
         }
 
         const data = fs.readFileSync(this.fileName, 'utf8');
-        return JSON.parse(data) as State;
+        return JSON.parse(data) as MediatorDb;
     }
 }

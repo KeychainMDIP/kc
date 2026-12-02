@@ -3,7 +3,7 @@ import type { LoggerLike } from '@mdip/common/logger';
 import {
     isRetryableChainError,
     runService,
-} from '../../packages/satoshi-mediator/src/lifecycle.ts';
+} from '../../services/mediators/satoshi/src/lifecycle.ts';
 
 const processEvents = ['SIGTERM', 'SIGINT', 'uncaughtException', 'unhandledRejection'] as const;
 const logError = jest.fn();

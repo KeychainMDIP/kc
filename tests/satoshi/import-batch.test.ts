@@ -6,12 +6,17 @@ import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import type GatekeeperClient from '@mdip/gatekeeper/client';
 import type { GatekeeperEvent, ImportBatchResult, Operation, ResolveDIDOptions } from '@mdip/gatekeeper/types';
-import { importEventBatch as importBatch } from '../../packages/satoshi-mediator/src/import-batch.ts';
+import { importEventBatch as importSatoshiBatch } from '../../services/mediators/satoshi/src/import-batch.ts';
+import { importEventBatch as importInscriptionBatch } from '../../services/mediators/satoshi-inscription/src/import-batch.ts';
 
 import { resolveAnchoredBatchAsset } from '../../services/mediators/satoshi/src/batch-import.ts';
 import TestHelper from '../gatekeeper/helper.ts';
 
 const cipher = new CipherNode();
+const implementations = [
+    ['Satoshi', importSatoshiBatch],
+    ['Satoshi inscription', importInscriptionBatch],
+] as const;
 
 function makeOperation(index: number): Operation {
     const unsigned = {
@@ -52,7 +57,7 @@ function importResult(overrides: Partial<ImportBatchResult> = {}): ImportBatchRe
     };
 }
 
-describe('blockchain event import', () => {
+describe.each(implementations)('%s blockchain event import', (_name, importBatch) => {
     async function signedEvents(count: number): Promise<{
         gatekeeper: Gatekeeper;
         db: DbJsonMemory;
