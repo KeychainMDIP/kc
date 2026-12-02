@@ -8,7 +8,7 @@ import { useSnackbar } from "../contexts/SnackbarProvider";
 import { FileAsset } from "@mdip/keymaster/types";
 import { MdipDocument } from "@mdip/gatekeeper/types";
 import GatekeeperClient from "@mdip/gatekeeper/client";
-import VersionNavigator from "../../../wallet-components/VersionNavigator";
+import VersionNavigator from "./VersionNavigator";
 import TextInputModal from "../modals/TextInputModal";
 import CopyResolveDID from "./CopyResolveDID";
 import { useThemeContext } from "../contexts/ContextProviders";

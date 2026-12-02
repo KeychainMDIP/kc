@@ -48,7 +48,7 @@ import CopyResolveDID from "./CopyResolveDID";
 import CopyDID from "./CopyDID";
 import DmailSearchModal, { AdvancedSearchParams } from "../modals/DmailSearchModal";
 import DisplayDID from "./DisplayDID";
-import VersionNavigator from "../../../wallet-components/VersionNavigator";
+import VersionNavigator from "./VersionNavigator";
 import { MdipDocument } from "@mdip/gatekeeper/types";
 
 const DmailTab: React.FC = () => {

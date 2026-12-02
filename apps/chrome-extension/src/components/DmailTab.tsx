@@ -54,7 +54,7 @@ import CopyDID from "./CopyDID";
 import DmailSearchModal, { AdvancedSearchParams } from "../modals/DmailSearchModal";
 import DisplayDID from "./DisplayDID";
 import { MdipDocument } from "@mdip/gatekeeper/types";
-import VersionNavigator from "../../../wallet-components/VersionNavigator";
+import VersionNavigator from "./VersionNavigator";
 
 const DmailTab: React.FC = () => {
     const [registry, setRegistry] = useState<string>("hyperswarm");

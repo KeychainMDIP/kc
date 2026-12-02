@@ -13,7 +13,7 @@ import {
 import { useWalletContext } from "../contexts/WalletProvider";
 import { useUIContext } from "../contexts/UIContext";
 import { useSnackbar } from "../contexts/SnackbarProvider";
-import VersionNavigator from "../../../wallet-components/VersionNavigator";
+import VersionNavigator from "./VersionNavigator";
 import JsonDocumentView, {
     JsonDocumentValue,
     toJsonDocumentValue,
