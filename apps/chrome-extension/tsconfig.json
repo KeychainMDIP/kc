@@ -11,6 +11,11 @@
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "@mui/*": ["./node_modules/@mui/*"]
+    },
     "baseUrl": "./"
   }
 }

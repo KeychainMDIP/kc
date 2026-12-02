@@ -21,7 +21,7 @@ import { useWalletContext } from "../contexts/WalletProvider";
 import { useUIContext } from "../contexts/UIContext";
 import { useSnackbar } from "../contexts/SnackbarProvider";
 import { MdipDocument } from "@mdip/gatekeeper/types";
-import VersionNavigator from "./VersionNavigator";
+import VersionNavigator from "../../../wallet-components/VersionNavigator";
 
 function JsonViewer({ browserTab, browserSubTab, showResolveField = false }: { browserTab: string, browserSubTab?: string, showResolveField?: boolean }) {
     const subTabKey = browserSubTab ?? 'noSubTab';

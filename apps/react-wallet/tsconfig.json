@@ -11,6 +11,11 @@
     "noUnusedParameters": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "@mui/*": ["./node_modules/@mui/*"]
+    },
     "baseUrl": ".",
     "types": ["node", "vite/client"]
   },

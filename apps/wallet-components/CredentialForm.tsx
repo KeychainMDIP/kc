@@ -9,20 +9,20 @@ import {
     InputLabel,
     SelectChangeEvent,
 } from "@mui/material";
-import { useSnackbar } from "../contexts/SnackbarProvider";
 
 interface CredentialsFormProps {
+    onError: (message: string) => void;
     schemaObject: any;
     baseCredential: string;
     onChange: (credentialString: string, isValid: boolean) => void;
 }
 
 const CredentialForm: React.FC<CredentialsFormProps> = ({
+    onError,
     schemaObject,
     baseCredential,
     onChange,
 }) => {
-    const { setError } = useSnackbar();
     const properties = schemaObject.properties;
     const requiredList: string[] = Array.isArray(schemaObject.required) ? schemaObject.required : [];
 
@@ -198,7 +198,7 @@ const CredentialForm: React.FC<CredentialsFormProps> = ({
         try {
             baseCredentialObj = JSON.parse(baseCredential);
         } catch {
-            setError("Invalid base credential JSON");
+            onError("Invalid base credential JSON");
             return "";
         }
 

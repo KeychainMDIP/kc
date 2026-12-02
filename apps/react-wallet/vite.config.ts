@@ -12,6 +12,7 @@ export default defineConfig({
         port,
     },
     resolve: {
+        dedupe: ['react', '@mui/material', '@mui/icons-material'],
         alias: {
             "@mdip/cipher/web": path.resolve(__dirname, "../../packages/cipher/dist/esm/cipher-web.js"),
             "@mdip/common/errors": path.resolve(__dirname, "../../packages/common/dist/esm/errors.js"),

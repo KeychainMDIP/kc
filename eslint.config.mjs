@@ -34,6 +34,7 @@ const legacyClientFiles = [
     'services/gatekeeper/client/src/**/*.{js,jsx}',
 ];
 const modernFrontendFiles = [
+    'apps/wallet-components/**/*.{ts,tsx}',
     'apps/react-wallet/src/**/*.{ts,tsx}',
     'apps/chrome-extension/src/**/*.{ts,tsx}',
     'services/explorer/src/**/*.{ts,tsx}',

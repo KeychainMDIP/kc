@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useWalletContext } from "../contexts/WalletProvider";
 import { useVariablesContext } from "../contexts/VariablesProvider";
 import { useSnackbar } from "../contexts/SnackbarProvider";
-import CredentialForm from "./CredentialForm";
+import CredentialForm from "../../../wallet-components/CredentialForm";
 import {
     Box,
     Button,
@@ -150,6 +150,7 @@ function IssueTab() {
             {credentialString && schemaObject && (
                 <>
                     <CredentialForm
+                        onError={setError}
                         schemaObject={schemaObject}
                         baseCredential={credentialString}
                         onChange={(credString, valid) => {

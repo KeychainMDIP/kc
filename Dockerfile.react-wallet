@@ -15,6 +15,7 @@ RUN npm ci --ignore-scripts
 RUN npm rebuild sqlite3
 RUN npm run build
 
+COPY apps/wallet-components ./apps/wallet-components/
 COPY apps/react-wallet ./apps/react-wallet/
 
 WORKDIR /app/apps/react-wallet

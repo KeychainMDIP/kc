@@ -15,6 +15,10 @@ module.exports = {
     module: {
         rules: [
             {
+                include: path.resolve(__dirname, '../wallet-components'),
+                resolve: { modules: [path.resolve(__dirname, 'node_modules'), 'node_modules'] },
+            },
+            {
                 use: "ts-loader",
                 test: /\.tsx?$/,
                 exclude: /node_modules/,
