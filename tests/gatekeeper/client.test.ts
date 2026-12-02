@@ -970,6 +970,15 @@ describe('addJSON', () => {
         expect(cid).toStrictEqual(mockCID);
     });
 
+    it('returns the error message when building the request body fails', async () => {
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        const data = {
+            get value() { throw new Error('Cannot read value'); },
+        };
+
+        await expect(gatekeeper.addJSON(data)).rejects.toBe('Cannot read value');
+    });
+
     it('should throw exception on addJSON server error', async () => {
         nock(GatekeeperURL)
             .post(Endpoints.cas.json)

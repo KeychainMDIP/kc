@@ -286,6 +286,22 @@ describe('SearchClient waitUntilReady', () => {
         })).rejects.toThrow('Request failed with status code 404');
     });
 
+    it('should log while waiting through a retryable error', async () => {
+        nock(SearchURL)
+            .get(Endpoints.ready)
+            .reply(500, ServerError)
+            .get(Endpoints.ready)
+            .reply(200, { ready: true });
+
+        await expect(SearchClient.create({
+            url: SearchURL,
+            waitUntilReady: true,
+            intervalSeconds: 0,
+            chatty: true,
+            console: mockConsole,
+        })).resolves.toBeInstanceOf(SearchClient);
+    });
+
     it('should reject when max retries are exhausted', async () => {
         nock(SearchURL)
             .get(Endpoints.ready)
