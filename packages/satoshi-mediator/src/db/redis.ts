@@ -1,20 +1,13 @@
 import { Redis } from 'ioredis'
-import { MediatorDb } from '../types.js';
 import AbstractDB from "./abstract-db.js";
 
-export default class JsonRedis extends AbstractDB {
+export default class JsonRedis<State extends object> extends AbstractDB<State> {
     private readonly url: string;
     private readonly dbKey: string;
     private redis?: Redis;
 
-    static async create(registry: string): Promise<JsonRedis> {
-        const json = new JsonRedis(registry);
-        await json.connect();
-        return json;
-    }
-
-    constructor(registry: string) {
-        super();
+    constructor(registry: string, defaultDb: () => State) {
+        super(defaultDb);
         this.url = process.env.KC_REDIS_URL || 'redis://localhost:6379';
         this.dbKey = `sat-mediator/${registry}`;
     }
@@ -30,7 +23,7 @@ export default class JsonRedis extends AbstractDB {
         }
     }
 
-    async saveDb(data: MediatorDb): Promise<boolean> {
+    async saveDb(data: State): Promise<boolean> {
         if (!this.redis) {
             throw new Error('Redis client not connected. Call connect() first.');
         }
@@ -38,7 +31,7 @@ export default class JsonRedis extends AbstractDB {
         return true;
     }
 
-    async loadDb(): Promise<MediatorDb | null> {
+    async loadDb(): Promise<State | null> {
         if (!this.redis) {
             throw new Error('Redis client not connected. Call connect() first.');
         }
@@ -48,6 +41,6 @@ export default class JsonRedis extends AbstractDB {
             return null;
         }
 
-        return JSON.parse(data) as MediatorDb;
+        return JSON.parse(data) as State;
     }
 }

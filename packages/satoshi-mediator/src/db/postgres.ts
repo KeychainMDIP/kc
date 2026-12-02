@@ -1,27 +1,20 @@
 import { Pool } from 'pg';
-import { MediatorDb } from '../types.js';
 import AbstractDB from './abstract-db.js';
 
-interface MediatorStateRow {
-    data: MediatorDb | string;
+interface MediatorStateRow<State> {
+    data: State | string;
 }
 
-export default class JsonPostgres extends AbstractDB {
+export default class JsonPostgres<State extends object> extends AbstractDB<State> {
     private readonly url: string;
     private readonly mediator: string;
     private readonly registry: string;
     private pool: Pool | null;
 
-    static async create(registry: string): Promise<JsonPostgres> {
-        const json = new JsonPostgres(registry);
-        await json.connect();
-        return json;
-    }
-
-    constructor(registry: string) {
-        super();
+    constructor(registry: string, defaultDb: () => State, mediator: string) {
+        super(defaultDb);
         this.url = process.env.KC_POSTGRES_URL || 'postgresql://mdip:mdip@localhost:5432/mdip';
-        this.mediator = 'satoshi';
+        this.mediator = mediator;
         this.registry = registry;
         this.pool = null;
     }
@@ -59,7 +52,7 @@ export default class JsonPostgres extends AbstractDB {
         return this.pool;
     }
 
-    async saveDb(data: MediatorDb): Promise<boolean> {
+    async saveDb(data: State): Promise<boolean> {
         const pool = this.getPool();
 
         await pool.query(
@@ -73,9 +66,9 @@ export default class JsonPostgres extends AbstractDB {
         return true;
     }
 
-    async loadDb(): Promise<MediatorDb | null> {
+    async loadDb(): Promise<State | null> {
         const pool = this.getPool();
-        const result = await pool.query<MediatorStateRow>(
+        const result = await pool.query<MediatorStateRow<State>>(
             `SELECT data
              FROM satoshi_mediator_state
              WHERE mediator = $1 AND registry = $2
@@ -90,7 +83,7 @@ export default class JsonPostgres extends AbstractDB {
         const rowData = result.rows[0].data;
 
         if (typeof rowData === 'string') {
-            return JSON.parse(rowData) as MediatorDb;
+            return JSON.parse(rowData) as State;
         }
 
         return rowData;

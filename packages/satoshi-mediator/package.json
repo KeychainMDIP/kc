@@ -1,0 +1,30 @@
+{
+  "name": "@mdip/satoshi-mediator",
+  "version": "2.2.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./import-batch": "./dist/import-batch.js",
+    "./lifecycle": "./dist/lifecycle.js",
+    "./storage": "./dist/storage.js",
+    "./bitcoin-core": {
+      "types": "./src/types/bitcoin-core/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@mdip/cipher": "*",
+    "@mdip/common": "*",
+    "@mdip/gatekeeper": "*",
+    "ioredis": "^5.10.0",
+    "mongodb": "^7.1.0",
+    "pg": "^8.20.0",
+    "sqlite": "^5.1.1",
+    "sqlite3": "^5.1.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.15.5"
+  }
+}

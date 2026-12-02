@@ -1,20 +1,16 @@
+import { createPersister, JsonFile } from '@mdip/satoshi-mediator/storage';
 import BtcClient, {Block, BlockVerbose, BlockHeader, BlockTxVerbose} from 'bitcoin-core';
 import * as bitcoin from 'bitcoinjs-lib';
 import * as ecc from 'tiny-secp256k1';
 import { gunzipSync } from 'zlib';
 import { BIP32Factory } from 'bip32';
 import GatekeeperClient from '@mdip/gatekeeper/client';
-import JsonFile from './db/jsonfile.js';
-import JsonRedis from './db/redis.js';
-import JsonMongo from './db/mongo.js';
-import JsonSQLite from './db/sqlite.js';
-import JsonPostgres from './db/postgres.js';
 import config from './config.js';
 import { GatekeeperEvent, Operation } from '@mdip/gatekeeper/types';
 import Inscription from '@mdip/inscription';
 import { childLogger } from '@mdip/common/logger';
-import { isRetryableChainError, runService } from './lifecycle.js';
-import { importEventBatch } from './import-batch.js';
+import { isRetryableChainError, runService } from '@mdip/satoshi-mediator/lifecycle';
+import { importEventBatch } from '@mdip/satoshi-mediator/import-batch';
 import {
     AccountKeys,
     MediatorDb,
@@ -62,46 +58,8 @@ let exportTask: Promise<void> | null = null;
 let cleanupPromise: Promise<void> | null = null;
 const dependencyRequests = new AbortController();
 
-async function createPersister(): Promise<MediatorDbInterface> {
-    let persister: MediatorDbInterface | undefined;
-
-    try {
-        if (config.db === 'redis') {
-            const db = new JsonRedis(REGISTRY);
-            persister = db;
-            await db.connect();
-        }
-        else if (config.db === 'mongodb') {
-            const db = new JsonMongo(REGISTRY);
-            persister = db;
-            await db.connect();
-        }
-        else if (config.db === 'sqlite') {
-            const db = new JsonSQLite(REGISTRY);
-            persister = db;
-            await db.connect();
-        }
-        else if (config.db === 'postgres') {
-            const db = new JsonPostgres(REGISTRY);
-            persister = db;
-            await db.connect();
-        }
-        else {
-            persister = new JsonFile(REGISTRY);
-        }
-    }
-    catch (error) {
-        if (persister) {
-            await persister.stop().catch(() => {});
-        }
-        throw error;
-    }
-
-    return persister!;
-}
-
-async function loadDb(): Promise<MediatorDb> {
-    const newDb: MediatorDb = {
+function initialDb(): MediatorDb {
+    return {
         height: 0,
         time: "",
         blockCount: 0,
@@ -110,10 +68,12 @@ async function loadDb(): Promise<MediatorDb> {
         txnsScanned: 0,
         discovered: [],
     };
+}
 
+async function loadDb(): Promise<MediatorDb> {
     const db = await jsonPersister.loadDb();
 
-    return db || newDb;
+    return db || initialDb();
 }
 
 async function getBlockTxCount(hash: string, header?: BlockHeader): Promise<number> {
@@ -959,8 +919,8 @@ async function syncBlocks(): Promise<void> {
 }
 
 async function main() {
-    const jsonFile = new JsonFile(REGISTRY);
-    jsonPersister = await createPersister();
+    const jsonFile = new JsonFile(REGISTRY, initialDb);
+    jsonPersister = await createPersister(config.db, REGISTRY, 'satoshi-inscription', () => ({ ...initialDb(), hash: '' }));
 
     if (shuttingDown) {
         return;
