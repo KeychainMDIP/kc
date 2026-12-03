@@ -2,7 +2,6 @@ import { jest } from '@jest/globals';
 import nock from 'nock';
 import KeymasterClient from '@mdip/keymaster/client';
 import SearchClient from '../../packages/keymaster/src/search-client.ts';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import { PaymentInfo, PaymentInfoInput, Seed, WalletEncFile, WalletFile } from "@mdip/keymaster/types";
 
 const KeymasterURL = 'http://keymaster.org';
