@@ -456,14 +456,7 @@ export default class Sqlite implements DIDsDb {
                     [suffix]
                 );
                 if (previous && previous.did !== record.did) {
-                    await this.db.run('DELETE FROM did_events WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM did_docs WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM published_credentials WHERE holder_did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM identity_schemas WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM identity_fields WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM did_prefix_references WHERE source_did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM challenge_receipts WHERE receipt_did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM did_classifications WHERE suffix = ?', [suffix]);
+                    await this.deleteDIDProjectionInTx(previous.did, suffix);
                 }
 
                 const changed = !previous || previous.did !== record.did || eventChanges.get(record.did) === true;
@@ -473,19 +466,14 @@ export default class Sqlite implements DIDsDb {
                 }
 
                 result.changedDids.push(record.did);
-                await this.db.run('DELETE FROM did_events WHERE did = ?', [record.did]);
 
                 if (record.removed) {
-                    await this.db.run('DELETE FROM did_docs WHERE did = ?', [record.did]);
-                    await this.db.run('DELETE FROM published_credentials WHERE holder_did = ?', [record.did]);
-                    await this.db.run('DELETE FROM identity_schemas WHERE did = ?', [record.did]);
-                    await this.db.run('DELETE FROM identity_fields WHERE did = ?', [record.did]);
-                    await this.db.run('DELETE FROM did_prefix_references WHERE source_did = ?', [record.did]);
-                    await this.db.run('DELETE FROM challenge_receipts WHERE receipt_did = ?', [record.did]);
-                    await this.db.run('DELETE FROM did_classifications WHERE suffix = ?', [suffix]);
+                    await this.deleteDIDProjectionInTx(record.did, suffix);
                     result.removedDids += 1;
                     continue;
                 }
+
+                await this.db.run('DELETE FROM did_events WHERE did = ?', [record.did]);
 
                 const classification = classifyDIDPrefix(record.events);
                 const statistics = projectStatistics(record.doc);
@@ -560,6 +548,17 @@ export default class Sqlite implements DIDsDb {
             await this.db.exec('ROLLBACK');
             throw error;
         }
+    }
+
+    private async deleteDIDProjectionInTx(did: string, suffix: string): Promise<void> {
+        await this.db!.run('DELETE FROM did_events WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM did_docs WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM published_credentials WHERE holder_did = ?', [did]);
+        await this.db!.run('DELETE FROM identity_schemas WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM identity_fields WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM did_prefix_references WHERE source_did = ?', [did]);
+        await this.db!.run('DELETE FROM challenge_receipts WHERE receipt_did = ?', [did]);
+        await this.db!.run('DELETE FROM did_classifications WHERE suffix = ?', [suffix]);
     }
 
     async getStats(options: SearchStatsOptions = {}): Promise<SearchStoredStatistics> {
