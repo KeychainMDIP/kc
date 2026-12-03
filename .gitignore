@@ -16,3 +16,6 @@ dids.db-journal
 
 # Local implementation plans
 /.agents/plans/
+
+# Local Git worktrees
+/worktrees/

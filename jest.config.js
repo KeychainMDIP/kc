@@ -9,6 +9,7 @@ const config = {
         ]
     },
     extensionsToTreatAsEsm: ['.ts'],
+    modulePathIgnorePatterns: ['<rootDir>/worktrees/'],
     testEnvironment: 'node',
     moduleFileExtensions: ['ts', 'js', 'mjs'],
     moduleNameMapper: {
