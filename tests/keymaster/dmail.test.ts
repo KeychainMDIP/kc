@@ -3,7 +3,6 @@ import Keymaster, { DmailTags } from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { DmailMessage, NoticeMessage } from '@mdip/keymaster/types';
 
@@ -61,29 +60,14 @@ describe('verifyTagList', () => {
     });
 
     it('should throw an exception on invalid tags', async () => {
-        try {
-            keymaster.verifyTagList(123 as any);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: tags');
-        }
+        expect(() => keymaster.verifyTagList(123 as any))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: tags' }));
 
-        try {
-            keymaster.verifyTagList([1, 2, 3] as any);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe("Invalid parameter: Invalid tag: '1'");
-        }
+        expect(() => keymaster.verifyTagList([1, 2, 3] as any))
+            .toThrow(expect.objectContaining({ message: "Invalid parameter: Invalid tag: '1'" }));
 
-        try {
-            keymaster.verifyTagList(['tag1', 'tag 2', '   ']);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe("Invalid parameter: Invalid tag: '   '");
-        }
+        expect(() => keymaster.verifyTagList(['tag1', 'tag 2', '   ']))
+            .toThrow(expect.objectContaining({ message: "Invalid parameter: Invalid tag: '   '" }));
     });
 });
 
@@ -116,37 +100,17 @@ describe('verifyRecipientList', () => {
         await keymaster.createId('Alice');
         await keymaster.createAsset({ mock: 'mock' }, { name: 'Asset' });
 
-        try {
-            await keymaster.verifyRecipientList(123 as any);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: list');
-        }
+        await expect(keymaster.verifyRecipientList(123 as any))
+            .rejects.toHaveProperty('message', 'Invalid parameter: list');
 
-        try {
-            await keymaster.verifyRecipientList([1, 2, 3] as any);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Invalid recipient type: number');
-        }
+        await expect(keymaster.verifyRecipientList([1, 2, 3] as any))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Invalid recipient type: number');
 
-        try {
-            await keymaster.verifyRecipientList(['Bob']);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Invalid recipient: Bob');
-        }
+        await expect(keymaster.verifyRecipientList(['Bob']))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Invalid recipient: Bob');
 
-        try {
-            await keymaster.verifyRecipientList(['Asset']);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Invalid recipient: Asset');
-        }
+        await expect(keymaster.verifyRecipientList(['Asset']))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Invalid recipient: Asset');
     });
 });
 
@@ -171,7 +135,7 @@ describe('verifyDmail', () => {
     it('should throw an exception on invalid dmail', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
+        {
             const dmail: DmailMessage = {
                 to: [],
                 cc: [],
@@ -179,14 +143,11 @@ describe('verifyDmail', () => {
                 body: 'This is a test dmail message 2.',
             };
 
-            await keymaster.verifyDmail(dmail);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: dmail.to');
+            await expect(keymaster.verifyDmail(dmail))
+                .rejects.toHaveProperty('message', 'Invalid parameter: dmail.to');
         }
 
-        try {
+        {
             const dmail: DmailMessage = {
                 to: [alice],
                 cc: [],
@@ -194,14 +155,11 @@ describe('verifyDmail', () => {
                 body: 'This is a test dmail message 3.',
             };
 
-            await keymaster.verifyDmail(dmail);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: dmail.subject');
+            await expect(keymaster.verifyDmail(dmail))
+                .rejects.toHaveProperty('message', 'Invalid parameter: dmail.subject');
         }
 
-        try {
+        {
             const dmail: DmailMessage = {
                 to: [alice],
                 cc: [],
@@ -209,11 +167,8 @@ describe('verifyDmail', () => {
                 body: '   ',
             };
 
-            await keymaster.verifyDmail(dmail);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: dmail.body');
+            await expect(keymaster.verifyDmail(dmail))
+                .rejects.toHaveProperty('message', 'Invalid parameter: dmail.body');
         }
     });
 });
@@ -545,12 +500,8 @@ describe('addDmailAttachment', () => {
 
         const did = await keymaster.createDmail(mock1);
 
-        try {
-            await keymaster.addDmailAttachment(did, 'dmail', mockDocument);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Cannot add attachment with reserved name "dmail"');
-        }
+        await expect(keymaster.addDmailAttachment(did, 'dmail', mockDocument))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Cannot add attachment with reserved name "dmail"');
     });
 });
 
@@ -587,12 +538,8 @@ describe('removeDmailAttachment', () => {
 
         const did = await keymaster.createDmail(mock1);
 
-        try {
-            await keymaster.removeDmailAttachment(did, 'dmail');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Cannot remove attachment with reserved name "dmail"');
-        }
+        await expect(keymaster.removeDmailAttachment(did, 'dmail'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Cannot remove attachment with reserved name "dmail"');
     });
 });
 

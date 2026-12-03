@@ -1,7 +1,6 @@
 import CipherNode from '@mdip/cipher/node';
 import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import { copyJSON } from '@mdip/common/utils';
 import HeliaClient from '@mdip/ipfs/helia';
 import { jest } from '@jest/globals';
@@ -90,12 +89,8 @@ describe('createDID', () => {
         const keypair = cipher.generateRandomJwk();
         const agentOp = await helper.createAgentOp(keypair, { version: 2 });
 
-        try {
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: mdip.version=2');
-        }
+        await expect(gatekeeper.createDID(agentOp))
+            .rejects.toHaveProperty('message', 'Invalid operation: mdip.version=2');
     });
 
     // eslint-disable-next-line
@@ -103,12 +98,8 @@ describe('createDID', () => {
         const keypair = cipher.generateRandomJwk();
         const agentOp = await helper.createAgentOp(keypair, { version: 1, registry: 'mockRegistry' });
 
-        try {
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: mdip.registry=mockRegistry');
-        }
+        await expect(gatekeeper.createDID(agentOp))
+            .rejects.toHaveProperty('message', 'Invalid operation: mdip.registry=mockRegistry');
     });
 
     it('should throw exception on unsupported registry', async () => {
@@ -117,13 +108,8 @@ describe('createDID', () => {
 
         const gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['hyperswarm'] });
 
-        try {
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid operation: registry TFTC not supported');
-        }
+        await expect(gatekeeper.createDID(agentOp))
+            .rejects.toHaveProperty('message', 'Invalid operation: registry TFTC not supported');
     });
 
     it('should throw exception on invalid type', async () => {
@@ -132,12 +118,8 @@ describe('createDID', () => {
         // @ts-expect-error Testing invalid usage
         agentOp.mdip!.type = 'mock';
 
-        try {
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: mdip.type=mock');
-        }
+        await expect(gatekeeper.createDID(agentOp))
+            .rejects.toHaveProperty('message', 'Invalid operation: mdip.type=mock');
     });
 
     it('should reject an operation prefix that is not a DID method prefix', async () => {
@@ -150,70 +132,52 @@ describe('createDID', () => {
     });
 
     it('should throw exception on invalid create agent operation', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage
-            await gatekeeper.createDID();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: missing');
-        }
+        // @ts-expect-error Testing invalid usage
+        await expect(gatekeeper.createDID()).rejects.toHaveProperty('message', 'Invalid operation: missing');
 
         const keypair = cipher.generateRandomJwk();
 
-        try {
+        {
             const agentOp = await helper.createAgentOp(keypair);
             // @ts-expect-error Testing invalid usage
             agentOp.type = 'mock';
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: type=mock');
+            await expect(gatekeeper.createDID(agentOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: type=mock');
         }
 
-        try {
+        {
             const agentOp = await helper.createAgentOp(keypair);
             agentOp.created = 'mock';
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: created=mock');
+            await expect(gatekeeper.createDID(agentOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: created=mock');
         }
 
-        try {
+        {
             const agentOp = await helper.createAgentOp(keypair);
             agentOp.mdip = undefined;
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: mdip');
+            await expect(gatekeeper.createDID(agentOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: mdip');
         }
 
-        try {
+        {
             const agentOp = await helper.createAgentOp(keypair);
             agentOp.created = undefined;
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: created=undefined');
+            await expect(gatekeeper.createDID(agentOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: created=undefined');
         }
 
-        try {
+        {
             const agentOp = await helper.createAgentOp(keypair);
             agentOp.signature = undefined;
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid operation: signature');
+            await expect(gatekeeper.createDID(agentOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: signature');
         }
 
-        try {
+        {
             const agentOp = await helper.createAgentOp(keypair);
             agentOp.publicJwk = undefined;
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: publicJwk');
+            await expect(gatekeeper.createDID(agentOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: publicJwk');
         }
     });
 
@@ -225,12 +189,7 @@ describe('createDID', () => {
 
         expect(Buffer.byteLength(json, 'utf8')).toBeGreaterThan(json.length);
 
-        try {
-            await gk.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: size');
-        }
+        await expect(gk.createDID(agentOp)).rejects.toHaveProperty('message', 'Invalid operation: size');
     });
 
     it('should create DID from asset operation', async () => {
@@ -249,59 +208,46 @@ describe('createDID', () => {
         const agentOp = await helper.createAgentOp(keypair);
         const agent = await gatekeeper.createDID(agentOp);
 
-        try {
-            // inconsistent registry
+        {
+            // A local controller cannot create assets on another registry
             const assetOp = await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' });
-            await gatekeeper.createDID(assetOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // Can't let local IDs create assets on other registries
-            expect(error.message).toBe('Invalid operation: non-local registry=hyperswarm');
+            await expect(gatekeeper.createDID(assetOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: non-local registry=hyperswarm');
         }
 
-        try {
+        {
             // invalid controller
             const assetOp = await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' });
             assetOp.controller = 'mock';
-            await gatekeeper.createDID(assetOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: signer is not controller');
+            await expect(gatekeeper.createDID(assetOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: signer is not controller');
         }
 
-        try {
+        {
             // invalid signature
             const assetOp = await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' });
             assetOp.signature = undefined;
-            await gatekeeper.createDID(assetOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: signature');
+            await expect(gatekeeper.createDID(assetOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: signature');
         }
 
-        try {
+        {
             // invalid validUntil date
             const assetOp = await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', validUntil: 'mock' });
-            await gatekeeper.createDID(assetOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: mdip.validUntil=mock');
+            await expect(gatekeeper.createDID(assetOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: mdip.validUntil=mock');
         }
     });
 
     it('should throw exception when registry queue exceeds limit', async () => {
-        const gk = new Gatekeeper({ db, ipfs, console: mockConsole, maxQueueSize: 5, registries: ['hyperswarm', 'TFTC'] });
+        const gk = new Gatekeeper({ db, ipfs, console: mockConsole, maxQueueSize: 1, registries: ['hyperswarm', 'TFTC'] });
 
-        try {
-            for (let i = 0; i < 10; i++) {
-                const keypair = cipher.generateRandomJwk();
-                const agentOp = await helper.createAgentOp(keypair, { registry: 'TFTC' });
-                await gk.createDID(agentOp);
-            }
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: registry TFTC not supported');
-        }
+        const makeOperation = () => helper.createAgentOp(cipher.generateRandomJwk(), { registry: 'TFTC' });
+        await gk.createDID(await makeOperation());
+
+        const overflow = await makeOperation();
+        await expect(gk.createDID(overflow))
+            .rejects.toHaveProperty('message', 'Invalid operation: registry TFTC not supported');
     });
 });
 
@@ -661,12 +607,8 @@ describe('resolveDID', () => {
         events[0].operation.did = 'mock';
         await db.setEvents(did, events);
 
-        try {
-            await gatekeeper.resolveDID(did, { verify: true });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: signature');
-        }
+        await expect(gatekeeper.resolveDID(did, { verify: true }))
+            .rejects.toHaveProperty('message', 'Invalid operation: signature');
     });
 
     it('should throw an exception on invalid signature in update op', async () => {
@@ -683,12 +625,8 @@ describe('resolveDID', () => {
         events[1].operation.did = 'mock';
         await db.setEvents(did, events);
 
-        try {
-            await gatekeeper.resolveDID(did, { verify: true });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: signature');
-        }
+        await expect(gatekeeper.resolveDID(did, { verify: true }))
+            .rejects.toHaveProperty('message', 'Invalid operation: signature');
     });
 
     it('should throw an exception on invalid operation previd in update op', async () => {
@@ -709,12 +647,8 @@ describe('resolveDID', () => {
         [events[1], events[2]] = [events[2], events[1]];
         await db.setEvents(did, events);
 
-        try {
-            await gatekeeper.resolveDID(did, { verify: true });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: previd');
-        }
+        await expect(gatekeeper.resolveDID(did, { verify: true }))
+            .rejects.toHaveProperty('message', 'Invalid operation: previd');
     });
 });
 
@@ -1086,22 +1020,18 @@ describe('updateDID', () => {
         const did = await gatekeeper.createDID(agentOp);
         const doc = await gatekeeper.resolveDID(did);
 
-        try {
+        {
             const updateOp = await helper.createUpdateOp(keypair, did, doc);
             delete updateOp.signature;
-            await gatekeeper.updateDID(updateOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: signature');
+            await expect(gatekeeper.updateDID(updateOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: signature');
         }
 
-        try {
+        {
             const updateOp = await helper.createUpdateOp(keypair, did, doc);
             delete updateOp.did;
-            await gatekeeper.updateDID(updateOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: missing operation.did');
+            await expect(gatekeeper.updateDID(updateOp))
+                .rejects.toHaveProperty('message', 'Invalid operation: missing operation.did');
         }
     });
 
@@ -1117,12 +1047,7 @@ describe('updateDID', () => {
 
         expect(Buffer.byteLength(json, 'utf8')).toBeGreaterThan(json.length);
 
-        try {
-            await gk.updateDID(updateOp);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: size');
-        }
+        await expect(gk.updateDID(updateOp)).rejects.toHaveProperty('message', 'Invalid operation: size');
     });
 
     it('should verify DID that has been updated multiple times', async () => {
@@ -1142,7 +1067,7 @@ describe('updateDID', () => {
     });
 
     it('should throw exception when registry queue exceeds limit', async () => {
-        const gk = new Gatekeeper({ db, ipfs, console: mockConsole, maxQueueSize: 5, registries: ['hyperswarm', 'TFTC'] });
+        const gk = new Gatekeeper({ db, ipfs, console: mockConsole, maxQueueSize: 2, registries: ['hyperswarm', 'TFTC'] });
 
         const keypair = cipher.generateRandomJwk();
         const agentOp = await helper.createAgentOp(keypair, { registry: 'TFTC' });
@@ -1150,16 +1075,14 @@ describe('updateDID', () => {
         const did = await gk.createDID(agentOp);
         const doc = await gk.resolveDID(did);
 
-        try {
-            for (let i = 0; i < 10; i++) {
-                doc.didDocumentData = { mock: i };
-                const updateOp = await helper.createUpdateOp(keypair, did, doc);
-                await gk.updateDID(updateOp);
-            }
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid operation: registry TFTC not supported');
-        }
+        doc.didDocumentData = { mock: 0 };
+        const update = await helper.createUpdateOp(keypair, did, doc);
+        expect(await gk.updateDID(update)).toBe(true);
+
+        doc.didDocumentData = { mock: 1 };
+        const overflow = await helper.createUpdateOp(keypair, did, doc);
+        await expect(gk.updateDID(overflow))
+            .rejects.toHaveProperty('message', 'Invalid operation: registry TFTC not supported');
     });
 });
 
