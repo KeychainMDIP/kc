@@ -26,6 +26,7 @@ type MockMethods<T, Keys extends keyof T> = {
 export type GatekeeperClientDelegates = MockMethods<GatekeeperClient,
     | 'connect'
     | 'isReady'
+    | 'getStatus'
     | 'exportIndex'
     | 'getDIDs'
     | 'exportBatch'
@@ -134,16 +135,19 @@ function createGatekeeperClientDelegates(context: MediatorNodeContext): Gatekeep
     return {
         connect: jest.fn<GatekeeperClient['connect']>(async () => undefined),
         isReady: jest.fn<GatekeeperClient['isReady']>(async () => true),
+        getStatus: jest.fn<GatekeeperClient['getStatus']>(async () => ({
+            uptimeSeconds: 0, memoryUsage: process.memoryUsage(), eventsQueue: context.gatekeeper.getQueueStatus(),
+        })),
         exportIndex: jest.fn<GatekeeperClient['exportIndex']>(request => request.mode === 'snapshot'
             ? context.gatekeeperDb.exportIndexSnapshot(request)
             : context.gatekeeperDb.exportIndexChanges(request)),
         getDIDs: jest.fn<GatekeeperClient['getDIDs']>(options => context.gatekeeper.getDIDs(options)),
         exportBatch: jest.fn<GatekeeperClient['exportBatch']>(dids => context.gatekeeper.exportBatch(dids)),
-        importBatch: jest.fn<GatekeeperClient['importBatch']>(batch => context.gatekeeper.importBatch(batch)),
-        processEvents: jest.fn<GatekeeperClient['processEvents']>(() => context.gatekeeper.processEvents()),
+        importBatch: jest.fn<GatekeeperClient['importBatch']>((...args) => context.gatekeeper.importBatch(...args)),
+        processEvents: jest.fn<GatekeeperClient['processEvents']>((...args) => context.gatekeeper.processEvents(...args)),
         getQueue: jest.fn<GatekeeperClient['getQueue']>(registry => context.gatekeeper.getQueue(registry)),
         clearQueue: jest.fn<GatekeeperClient['clearQueue']>(
-            (registry, events) => context.gatekeeper.clearQueue(registry, events),
+            (...args) => context.gatekeeper.clearQueue(...args),
         ),
     };
 }

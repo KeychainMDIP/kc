@@ -4,7 +4,6 @@ import { BIP32Factory, BIP32Interface } from 'bip32';
 import { randomBytes } from 'crypto';
 import Inscription from '@mdip/inscription';
 import {Operation} from "@mdip/gatekeeper/types";
-import {ExpectedExceptionError} from "@mdip/common/errors";
 
 bitcoin.initEccLib(ecc);
 
@@ -474,18 +473,14 @@ describe('Inscription createTransactions', () => {
         const fillChar = 'a';
         const plaintext = fillChar.repeat(targetLength);
 
-        try {
-            await lib.createTransactions(
-                Buffer.from(plaintext, 'utf8'),
-                parentPath,
-                utxos,
-                3,
-                keys
-            );
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('payload exceeds hard limit of 389120 bytes');
-        }
+        await expect(lib.createTransactions(
+            Buffer.from(plaintext, 'utf8'),
+            parentPath,
+            utxos,
+            3,
+            keys
+        ))
+            .rejects.toHaveProperty('message', 'payload exceeds hard limit of 389120 bytes');
     });
 
     it('createCommitTransaction inscribe non-Operation JSON object', async () => {

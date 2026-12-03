@@ -21,7 +21,7 @@ Operations come from Keymaster clients such as end-user wallets and network medi
 | `KC_IPFS_ENABLE` | true | Enable IPFS-backed CAS endpoints |
 | `KC_IPFS_CLUSTER_URL` | (no default) | Optional IPFS Cluster API URL |
 | `KC_IPFS_CLUSTER_AUTH_HEADER` | (no default) | Optional authorization header sent to IPFS Cluster |
-| `KC_GATEKEEPER_GC_INTERVAL` | 15 | The number of minutes between garbage collection cycles (0 to disable) |
+| `KC_GATEKEEPER_GC_INTERVAL` | 15 | Minutes between bounded indexed expiration-cleanup runs (0 to disable scheduled cleanup) |
 | `KC_GATEKEEPER_TRUST_PROXY` | false | If true, trust upstream proxy headers when determining client IP (`req.ip`) |
 | `KC_GATEKEEPER_RATE_LIMIT_ENABLED` | false | Enable API rate limiting |
 | `KC_GATEKEEPER_RATE_LIMIT_WINDOW_VALUE` | 1 | Time window size for rate limiting |
@@ -46,6 +46,45 @@ When `KC_GATEKEEPER_DB=mongodb`, Gatekeeper requires MongoDB transactions so DID
 
 The repository `docker-compose.yml` starts MongoDB as a single-node replica set named `rs0` and uses `KC_MONGODB_URL=mongodb://mongodb:27017/?replicaSet=rs0` for containers. Its healthcheck waits until the replica set has a writable primary before starting dependent services. Existing Mongo-backed deployments must use a replica set with a reachable primary, or a managed replica-set/sharded MongoDB deployment, before starting Gatekeeper with this adapter.
 
+## Expiration cleanup and database verification
+
+Scheduled garbage collection queries Gatekeeper's lifecycle index for expired
+DIDs and their direct dependents. It does not enumerate all DID histories,
+calculate statistics, or run a signature audit. Each run handles at most 50
+pages of 100 candidate examinations, yielding between pages and preserving
+unfinished work for the next cycle. A large history can still make an individual
+candidate expensive. The work budget is not a hard time deadline.
+
+The lifecycle index is maintained atomically with history changes on every
+supported adapter. Existing databases receive a one-time backfill during
+startup. Allow that initialization to finish before readiness. No database
+reset is required. Setting `KC_GATEKEEPER_GC_INTERVAL=0` disables scheduled
+cleanup while retaining normal metadata maintenance. Use one Gatekeeper writer
+per authoritative database namespace and stop older writers before upgrading.
+
+`GET /api/v1/db/verify` and `admin verify-db` explicitly run the expensive
+integrity audit. `verified` means successfully audited retained DIDs. An
+incomplete audit returns an error when dependencies, legacy formats or storage
+errors prevent a conclusion. It preserves those uncertain histories, although
+earlier completed repairs are not rolled back. Full audits are never scheduled
+by garbage collection.
+
+## Database resets
+
+The existing reset endpoint retains its namespace scope and response. PostgreSQL
+can clear Gatekeeper's bulk-data tables with `TRUNCATE` when they contain no other
+namespace and exclusive access is immediately available. Otherwise it uses
+scoped deletes. Row security, user triggers or unavailable truncate privileges
+also retain the scoped path. The reset strategy is logged after commit.
+
+Pause ingestion and other table users before a planned reset to allow the bulk
+path reliably. It briefly locks those tables. Reset still regenerates the index
+epoch and initializes empty lifecycle state, causing consumers to rebuild through
+their existing epoch checks. Other namespaces and unrelated metadata are retained.
+
+Bulk reset reduces deletion WAL. Reimporting operations and rebuilding downstream
+stores still generate WAL, so the PostgreSQL archive pipeline must keep up.
+
 ## Lightweight status and DID statistics
 
 `GET /api/v1/status` reports Gatekeeper uptime, process memory, and live queue
@@ -59,12 +98,88 @@ counts.
 }
 ```
 
-Queue categories are disjoint. `staged` means queued work not last classified
-as deferred, `pending` means queued work waiting after a deferred import, and
-`processing` means work remaining in active import passes. `total` is their
+Queue categories are disjoint. `staged` means admitted work awaiting processing,
+`pending` means retained work waiting after a deferred import, and
+`processing` means events reserved by the active processing page. `total` is their
 sum. Raw operation bodies are not included. Memory counters are byte counts.
 
-## Index export limitation
+## Bounded event imports
+
+Gatekeeper reserves a transient admission window of at most 300 events and
+1.25 MiB of serialized event data. Its retained pending queue holds at most
+10,000 events and 64 MiB. Existing pending events are retained when capacity is
+full. New events that cannot fit are refused with retryable capacity outcomes.
+
+`POST /api/v1/batch/import` and `POST /api/v1/dids/import` return
+`capacityDeferred` and `capacityDeferredIndices` for refused inputs. Callers
+must retain and retry those inputs later. `processedIndices` identifies events
+already held by Gatekeeper, which may still be awaiting validation or a
+dependency. These indices follow submitted batch order, with DID histories
+flattened for `/dids/import`. Admission does not prove durable acceptance.
+
+`POST /api/v1/events/process` attempts at most 300 events and 512 KiB per page.
+Consume each page and call again while `hasMore` is true. A false `hasMore` with
+non-zero `pending` means work is waiting for dependencies and should not be
+retried immediately. `capacityDeferredHashes` identifies operations that could
+not be retained after processing, so callers can retry them later. A busy
+response or client timeout does not cancel the server's active processing.
+`rejectedEvents` identifies the exact failed event envelopes. Match their registry
+and ordering metadata when attributing rejection to a submitted confirmation.
+
+Deploy Gatekeeper and its mediators together for this processing contract.
+The admin file-import commands drain processing pages and retain refused inputs
+for bounded retries. No database reset is required.
+
+## Event requests across a database reset
+
+`POST /api/v1/batch/import`, `POST /api/v1/events/process` and
+`POST /api/v1/queue/{registry}/clear` accept the optional
+`X-MDIP-Index-Epoch` header. Use the `indexEpoch` returned by index export to
+bind work to that database generation. A reset drains active event work before
+clearing the database. Requests carrying the previous epoch then return HTTP
+409 with `{ "error": "gatekeeper_index_epoch_changed" }` and make no changes.
+Discard old queued synchronization work and refresh the index before retrying.
+Requests without this header retain their existing behavior.
+
+
+## Index export
+
+`POST /api/v1/index/export` supports paginated snapshots and incremental changes.
+Snapshots always contain DID histories. Changes include histories by default.
+To request operations without loading complete histories, send:
+
+```json
+{
+  "mode": "changes",
+  "cursor": "1234",
+  "limit": 500,
+  "includeOperations": true,
+  "includeDIDHistories": false
+}
+```
+
+`includeDIDHistories` defaults to true. When false, `dids` contains only per-page
+removal records shaped as `{ "did": "...", "events": [], "removed": true }`,
+or an empty array. The last change for each canonical DID suffix wins across
+prefix aliases, so recreation under an alias cancels an earlier removal in the
+same page. These records describe the selected page, not a separate lookup of
+current DID existence. Signed operations and their DID labels remain unchanged.
+
+The two options are independent. Setting `includeDIDHistories` to false does
+not enable `includeOperations`. When operations are requested, `operations` is
+an array even when empty, and `removedOperations` is omitted when empty.
+`blocks`, cursors, `indexEpoch` and `hasMore` retain their existing meanings.
+Continue while `hasMore` is true even when `dids` or `operations` is empty.
+Pass returned cursors back unchanged. After a snapshot, use its
+`checkpointCursor` as the first changes cursor. Restart the snapshot when
+`indexEpoch` changes.
+
+Omitting the new option preserves existing responses. Older servers that already
+support operation exports may ignore it and continue returning histories.
+Search Server uses the default histories. No database reset is needed for this
+option.
+
+### Index export limitation
 
 `POST /api/v1/index/export` is intended to let consumers sync DID event histories using a cursor to avoid full database reads. Snapshot export includes DID events, the checkpoint cursor used to continue with incremental changes, and an `indexEpoch` that changes when the backing index database is reset or replaced. It does not currently include Gatekeeper's blockchain table.
 

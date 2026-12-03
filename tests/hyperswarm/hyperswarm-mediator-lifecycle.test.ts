@@ -1,10 +1,11 @@
 import CipherNode from '@mdip/cipher/node';
 import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
-import type { Operation } from '@mdip/gatekeeper/types';
+import type { GatekeeperEvent, Operation } from '@mdip/gatekeeper/types';
 import { jest } from '@jest/globals';
 
 import InMemoryOperationSyncStore from '../../services/mediators/hyperswarm/src/db/memory.ts';
+import { HYPR_INDEX_SYNC_STATE_KEYS } from '../../services/mediators/hyperswarm/src/bootstrap.ts';
 import NegentropyAdapter from '../../services/mediators/hyperswarm/src/negentropy/adapter.ts';
 import { encodeNegentropyFrame } from '../../services/mediators/hyperswarm/src/negentropy/protocol.ts';
 import {
@@ -249,6 +250,95 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         expect(options.signal?.aborted).toBe(true);
     });
 
+    it('blocks fallback admissions during a processing outage and retries eligible ordered catch-up after recovery', async () => {
+        const running = await createRunningNode();
+        const peer = await attachConnection(running, 0x22);
+        const [operation] = await makeOperations(1);
+        const capabilities = {
+            negentropy: true, negentropyVersion: 1,
+            orderedCatchup: true, orderedCatchupVersion: 1, orderedCatchupReady: true,
+            operationCount: 100, orderedOperationCount: 100,
+        };
+        await sendPeerMessage(peer, peerPing({ capabilities }));
+        const sessionId = running.node.run(() => running.node.mediator.__test.getConnectionState(peer.peerKey))
+            ?.orderedCatchupClientSessionId as string;
+        expect(sessionId).toEqual(expect.any(String));
+        running.node.gatekeeperClient.processEvents.mockResolvedValueOnce({ busy: true });
+        const busyStatus = {
+            uptimeSeconds: 0, memoryUsage: process.memoryUsage(),
+            eventsQueue: { staged: 0, pending: 17, processing: 1, total: 18, active: true },
+        };
+        running.node.gatekeeperClient.getStatus.mockResolvedValue(busyStatus);
+        await sendPeerMessage(peer, {
+            type: 'ordered_catchup_push', sessionId, time: '', node: '', relays: [],
+            data: [operation], cursor: { syncOrder: 1, id: operation.signature!.hash }, hasMore: true,
+        });
+        await settle();
+        const imports = running.node.gatekeeperClient.importBatch.mock.calls.length;
+        const other = await attachConnection(running, 0x33);
+        await sendPeerMessage(other, peerPing({ capabilities }));
+        for (let minute = 0; minute < 5; minute += 1) {
+            await sendPeerMessage(peer, peerPing({ capabilities }));
+            await sendPeerMessage(other, peerPing({ capabilities }));
+            await running.node.run(() => jest.advanceTimersByTimeAsync(60_000));
+        }
+        await settle();
+        await sendPeerMessage(other, {
+            type: 'neg_open', sessionId: 'inbound-during-outage', windowId: 'window', round: 0,
+            time: '', node: '', relays: [], frame: '', window: { fromTs: 0, toTs: 10 },
+        });
+        await sendPeerMessage(other, queueMessage(operation));
+        expect(running.node.gatekeeperClient.importBatch).toHaveBeenCalledTimes(imports);
+        expect(running.node.gatekeeperClient.processEvents).toHaveBeenCalledTimes(1);
+        expect(countNegOpenMessages(other)).toBe(0);
+        expect(running.node.run(() => running.node.mediator.__test.getConnectionState(peer.peerKey)))
+            .toMatchObject({ orderedCatchupClientSessionId: null });
+        running.node.gatekeeperClient.getStatus.mockResolvedValue({
+            ...busyStatus, eventsQueue: { ...busyStatus.eventsQueue, processing: 0, active: false },
+        });
+        await running.node.run(() => jest.advanceTimersByTimeAsync(60_000));
+        await settle();
+        expect(running.node.run(() => running.node.mediator.__test.getConnectionState(peer.peerKey)))
+            .toMatchObject({ orderedCatchupClientSessionId: expect.any(String) });
+        expect(running.node.gatekeeperClient.importBatch).toHaveBeenCalledTimes(imports);
+    });
+
+    it('reconciles gossip skipped during recovery after a peer had already finished synchronizing', async () => {
+        const running = await createRunningNode({ keyByte: 0x33 });
+        const peer = await attachConnection(running, 0x11);
+        const [first, missed] = await makeOperations(2);
+        running.node.run(() => running.node.mediator.__test.addConnection(peer.peerKey, {
+            connection: peer.pair.connectionA,
+            capabilities: { advertised: true, negentropy: true, version: 1 },
+            syncMode: 'negentropy', syncStarted: true, negentropySynced: true,
+        }));
+        running.node.gatekeeperClient.processEvents.mockResolvedValueOnce({ busy: true });
+        running.node.gatekeeperClient.getStatus.mockResolvedValue({
+            uptimeSeconds: 0, memoryUsage: process.memoryUsage(),
+            eventsQueue: { staged: 1, pending: 0, processing: 0, total: 1, active: true },
+        });
+        const firstImport = running.node.run(() => running.node.mediator.__test.receiveMsg(peer.peerKey, queueMessage(first)));
+        await settle();
+        await running.node.run(() => running.node.mediator.__test.receiveMsg(peer.peerKey, queueMessage(missed)));
+        expect(running.node.gatekeeperClient.importBatch).toHaveBeenCalledTimes(1);
+        running.node.gatekeeperClient.getStatus.mockResolvedValue({
+            uptimeSeconds: 0, memoryUsage: process.memoryUsage(),
+            eventsQueue: { staged: 1, pending: 0, processing: 0, total: 1, active: false },
+        });
+        await running.node.run(() => jest.advanceTimersByTimeAsync(4_000));
+        await firstImport;
+        await eventually(() => countNegOpenMessages(peer) > 0);
+        const open = peer.pair.transcript.filter(entry => entry.messageType === 'neg_open').at(-1)!;
+        const message = JSON.parse(decodeFramedMessages(open.raw).messages[0].toString('utf8'));
+        await running.node.run(() => running.node.mediator.__test.receiveMsg(peer.peerKey, {
+            type: 'ops_push', sessionId: message.sessionId, windowId: message.windowId,
+            time: '', node: '', relays: [], data: [missed],
+        }));
+        await eventually(async () => await running.store.has(missed.signature!.hash));
+        expect(running.node.gatekeeperClient.importBatch).toHaveBeenCalledTimes(2);
+        expect(await running.node.gatekeeper.getDIDs()).toHaveLength(2);
+    });
+
     it('cancels the startup retry when shutting down', async () => {
         const node = await createMediatorNode({
             name: `lifecycle-node-${++nodeNumber}`,
@@ -447,7 +537,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         );
     });
 
-    it('rebuilds Negentropy after Gatekeeper removes indexed operations', async () => {
+    it('retains removed unordered Gatekeeper history without rebuilding Negentropy', async () => {
         const [operation] = await makeOperations(1);
         let did = '';
         const running = await createRunningNode({
@@ -468,19 +558,21 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
             deferInitialBuild: true,
         });
         running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
+        await settle();
         const buildSnapshot = jest.spyOn(adapter, 'buildSnapshotForWindow');
-        expect(await running.store.has(operation.signature!.hash)).toBe(true);
+        const original = structuredClone(await running.store.getByIds([operation.signature!.hash]));
+        expect(original).toHaveLength(1);
+        expect(original[0].syncOrder).toBeUndefined();
 
         await running.node.gatekeeperDb.deleteEvents(did);
+        const { checkpointCursor: checkpoint } = await running.node.gatekeeperDb.exportIndexChanges({ cursor: '0' });
         await running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
         await eventually(async () => (
-            !await running.store.has(operation.signature!.hash)
-            && buildSnapshot.mock.calls.length > 0
+            await running.store.loadSyncState(HYPR_INDEX_SYNC_STATE_KEYS.changesCursor) === checkpoint
         ));
-
-        await expect(buildSnapshot.mock.results.at(-1)!.value).resolves.toMatchObject({
-            stats: { loaded: 0 },
-        });
+        await settle();
+        expect(await running.store.getByIds([operation.signature!.hash])).toEqual(original);
+        expect(buildSnapshot).not.toHaveBeenCalled();
     });
 
     it('handles real swarm connection, close, error, and malformed-data events', async () => {
@@ -1028,7 +1120,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         }
     });
 
-    it('backs off the export loop while imports remain queued', async () => {
+    it('waits for queued imports before refreshing the index and then resumes polling', async () => {
         const operations = await makeOperations(2);
         const running = await createRunningNode();
         const peer = await attachConnection(running, 0x22);
@@ -1058,17 +1150,18 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const second = running.node.run(
             () => running.node.mediator.__test.receiveMsg(peer.peerKey, queueMessage(operations[1])),
         );
-        await running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
         const refreshesBeforeBackoff = running.node.gatekeeperClient.exportIndex.mock.calls.length;
+        await running.node.run(() => jest.advanceTimersByTimeAsync(61_000));
+        expect(running.node.gatekeeperClient.exportIndex).toHaveBeenCalledTimes(refreshesBeforeBackoff);
         releaseFirst();
         await first;
         await second;
-        await running.node.run(() => jest.advanceTimersByTimeAsync(59_000));
-        expect(running.node.gatekeeperClient.exportIndex).toHaveBeenCalledTimes(refreshesBeforeBackoff);
-        await running.node.run(() => jest.advanceTimersByTimeAsync(1_000));
+        await eventually(async () => running.node.gatekeeperClient.exportIndex.mock.calls.length > refreshesBeforeBackoff);
+        const resumedRefreshes = running.node.gatekeeperClient.exportIndex.mock.calls.length;
+        await running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
 
         expect(processEvents).toHaveBeenCalledTimes(2);
-        expect(running.node.gatekeeperClient.exportIndex.mock.calls.length).toBeGreaterThan(refreshesBeforeBackoff);
+        expect(running.node.gatekeeperClient.exportIndex.mock.calls.length).toBeGreaterThan(resumedRefreshes);
     });
 
     it('expires an idle ordered catch-up server session without closing its connection', async () => {
@@ -1153,6 +1246,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         expect(running.node.gatekeeperClient.clearQueue).toHaveBeenCalledWith(
             'hyperswarm',
             [operation.signature!.hash],
+            (await running.node.gatekeeperDb.getLifecycleMetadata()).epoch,
         );
         expect(peer.pair.transcript).toEqual(expect.arrayContaining([
             expect.objectContaining({ messageType: 'queue', framed: true }),
@@ -1314,6 +1408,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         const operations = [oldestOperation, ...fillerOperations];
         const newestOperation = operations.at(-1)!;
         let persistenceFailed = false;
+        let importedEvents: GatekeeperEvent[] = [];
         let upsertMany!: jest.SpiedFunction<InMemoryOperationSyncStore['upsertMany']>;
         const running = await createRunningNode({
             beforeStart: async (node, store) => {
@@ -1329,42 +1424,56 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
                 node.gatekeeperClient.getQueue
                     .mockResolvedValueOnce(operations)
                     .mockResolvedValue([]);
-                node.gatekeeperClient.importBatch.mockImplementation(async events => ({
-                    queued: 0,
-                    processed: events.length,
-                    rejected: 0,
-                    total: events.length,
-                    rejectedIndices: [],
-                }));
-                node.gatekeeperClient.processEvents.mockResolvedValue({
-                    added: 0,
-                    merged: 0,
-                    rejected: 0,
-                    pending: 0,
-                    acceptedHashes: [],
-                    acceptedEvents: [],
+                node.gatekeeperClient.importBatch.mockImplementation(async events => {
+                    importedEvents = events;
+                    return {
+                        queued: events.length,
+                        processed: 0,
+                        rejected: 0,
+                        total: events.length,
+                        rejectedIndices: [],
+                        processedIndices: [],
+                        capacityDeferred: 0,
+                        capacityDeferredIndices: [],
+                    };
+                });
+                node.gatekeeperClient.processEvents.mockImplementation(async () => {
+                    const acceptedEvents = importedEvents;
+                    importedEvents = [];
+                    return {
+                        added: acceptedEvents.length,
+                        merged: 0,
+                        rejected: 0,
+                        pending: 0,
+                        acceptedHashes: acceptedEvents.map(event => event.operation.signature!.hash),
+                        acceptedEvents,
+                        rejectedOperations: [],
+                        hasMore: false,
+                        capacityDeferred: 0,
+                        capacityDeferredHashes: [],
+                    };
                 });
             },
         });
         expect(persistenceFailed).toBe(true);
         const callsAfterFailure = upsertMany.mock.calls.length;
+        const getByIds = jest.spyOn(running.store, 'getByIds');
+
+        await running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
+        await eventually(() => getByIds.mock.calls.length > 0);
+        const retainedIds = getByIds.mock.calls.flatMap(([ids]) => ids);
+        expect(retainedIds).toHaveLength(1_000);
+        expect(retainedIds).not.toContain(oldestOperation.signature!.hash);
+        expect(retainedIds).toContain(newestOperation.signature!.hash);
 
         const peer = await attachConnection(running, 0x22);
         await sendPeerMessage(peer, peerPing());
         await sendPeerMessage(peer, queueMessage(oldestOperation));
-        await eventually(() => running.node.gatekeeperClient.processEvents.mock.calls.length >= 1);
-        await settle();
-        expect(upsertMany).toHaveBeenCalledTimes(callsAfterFailure);
-
-        await sendPeerMessage(peer, queueMessage(newestOperation));
         await eventually(() => upsertMany.mock.calls.length > callsAfterFailure);
-        expect(upsertMany.mock.calls[callsAfterFailure][0].map(record => record.id)).toStrictEqual([
-            newestOperation.signature!.hash,
-        ]);
-
-        await running.node.gatekeeper.createDID(oldestOperation);
-        await running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
-        await eventually(async () => await running.store.has(oldestOperation.signature!.hash));
+        expect(upsertMany.mock.calls.slice(callsAfterFailure).some(([records]) => (
+            records.some(record => record.id === oldestOperation.signature!.hash)
+        ))).toBe(true);
+        expect(await running.store.has(oldestOperation.signature!.hash)).toBe(true);
     });
 
     it('resets synchronized state and restarts peer sync after a Gatekeeper epoch change', async () => {

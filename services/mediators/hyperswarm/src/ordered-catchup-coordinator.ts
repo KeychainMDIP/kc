@@ -3,7 +3,7 @@ import { childLogger } from '@mdip/common/logger';
 
 import type { OperationSyncStore, SyncStoreOrderedCursor } from './db/types.js';
 import type { BootstrapResult } from './bootstrap.js';
-import type { ImportPipeline } from './import-pipeline.js';
+import type { ImportPipeline, ImportQueueResult } from './import-pipeline.js';
 import type { ConnectionInfo } from './mediator-state.js';
 import { addAggregateSample } from './negentropy/observability.js';
 import { chunkOperationsForPush } from './negentropy/transfer.js';
@@ -34,6 +34,7 @@ type OrderedCatchupTerminalReason = 'ordered_catchup_complete' | 'ordered_catchu
 type OrderedCatchupMessageType = OrderedCatchupMessage['type'];
 
 interface ClientSession {
+    indexEpoch?: string;
     peerKey: string;
     sessionId: string;
     cursor: SyncStoreOrderedCursor | null;
@@ -164,7 +165,7 @@ export function createOrderedCatchupCoordinator(
         const failure = outcome(session, reason);
         options.syncStats.orderedCatchupSessionsFailed += 1;
         addAggregateSample(options.syncStats.syncDurationMs, failure.durationMs);
-        log.debug({ peer: shortName(session.peerKey), sessionId: session.sessionId, reason }, 'ordered catch-up client failed');
+        log.info({ peer: shortName(session.peerKey), sessionId: session.sessionId, reason, durationMs: failure.durationMs }, 'ordered catch-up client failed');
         try {
             await options.onFailure(failure);
         }
@@ -216,6 +217,7 @@ export function createOrderedCatchupCoordinator(
     function refillPrefetch(session: ClientSession): boolean {
         if (clients.get(session.peerKey) !== session
             || session.terminalReason
+            || !options.importPipeline.available
             || session.requestOutstanding
             || session.pendingImports > PREFETCH_BATCHES) {
             return true;
@@ -286,16 +288,24 @@ export function createOrderedCatchupCoordinator(
         void trackWork(finishClient(session));
     }
 
-    function settleImport(session: ClientSession, retryable: boolean): void {
+    function settleImport(session: ClientSession, imported: ImportQueueResult): void {
         session.pendingImports = Math.max(0, session.pendingImports - 1);
-        if (retryable) {
+        const incomplete = imported.retryable
+            || (imported.capacityDeferredIds?.length ?? 0) > 0;
+        if (incomplete) {
             session.importsAborted = true;
         }
         if (clients.get(session.peerKey) !== session) {
             return;
         }
-        if (retryable) {
-            failClient(session.peerKey, 'ordered_catchup_import_retryable');
+        if (incomplete) {
+            failClient(
+                session.peerKey,
+                imported.indexEpochChanged ? 'gatekeeper_reset'
+                    : imported.dependencyUnavailable ? 'gatekeeper_processing_unavailable'
+                        : imported.retryable ? 'ordered_catchup_import_retryable'
+                            : 'ordered_catchup_import_incomplete',
+            );
             return;
         }
         touchClient(session);
@@ -313,11 +323,12 @@ export function createOrderedCatchupCoordinator(
                 kind: 'remote',
                 name: session.peerKey,
                 data: batch,
+                indexEpoch: session.indexEpoch,
                 cancelled: () => session.importsAborted,
             },
             imported => {
                 try {
-                    settleImport(session, imported.retryable);
+                    settleImport(session, imported);
                 }
                 catch (error) {
                     log.error({ error, peer: shortName(session.peerKey), sessionId: session.sessionId }, 'ordered catch-up import completion failed');
@@ -325,7 +336,13 @@ export function createOrderedCatchupCoordinator(
             },
         ).catch(error => {
             log.error({ error, peer: shortName(session.peerKey), sessionId: session.sessionId }, 'ordered catch-up import failed');
-            settleImport(session, true);
+            settleImport(session, {
+                knownIds: [],
+                persistedIds: [],
+                pendingIds: [],
+                capacityDeferredIds: [],
+                retryable: true,
+            });
         });
     }
 
@@ -508,11 +525,13 @@ export function createOrderedCatchupCoordinator(
     }
 
     function createClientSession(peerKey: string, sessionId: string): ClientSession | null {
-        if (!accepting || clients.has(peerKey) || transitions.has(peerKey) || !options.getConnection(peerKey)) {
+        if (!accepting || !options.importPipeline.available
+            || clients.has(peerKey) || transitions.has(peerKey) || !options.getConnection(peerKey)) {
             return null;
         }
         const now = Date.now();
         const session: ClientSession = {
+            indexEpoch: options.importPipeline.indexEpoch,
             peerKey,
             sessionId,
             cursor: null,
@@ -603,6 +622,10 @@ export function createOrderedCatchupCoordinator(
         },
         expire(now = Date.now()): void {
             for (const [peerKey, session] of clients) {
+                if (session.pendingImports > 0 && options.importPipeline.recovering) {
+                    session.lastActivity = now;
+                    continue;
+                }
                 if (now - session.lastActivity > options.idleTimeoutMs) {
                     failClient(peerKey, 'idle_timeout');
                 }

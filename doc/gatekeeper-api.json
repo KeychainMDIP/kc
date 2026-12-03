@@ -1078,6 +1078,11 @@
                   "includeOperations": {
                     "type": "boolean",
                     "description": "Changes-only. Include event-level operation records for consumers that need replay order."
+                  },
+                  "includeDIDHistories": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "Changes-only. Set false to omit live DID histories and return only per-page DID removal records in dids. Independent of includeOperations. Snapshots always include histories."
                   }
                 }
               }
@@ -1177,6 +1182,7 @@
                         },
                         "dids": {
                           "type": "array",
+                          "description": "Changed DID histories by default. When includeDIDHistories is false, only per-page DID removals, consolidated by canonical DID suffix, are returned.",
                           "items": {
                             "type": "object"
                           }
@@ -1492,7 +1498,14 @@
                     },
                     "processed": {
                       "type": "integer",
-                      "description": "Number of events recognized as duplicates (already known)."
+                      "description": "Number of events already staged, processing, or retained pending."
+                    },
+                    "processedIndices": {
+                      "type": "array",
+                      "description": "Zero-based indexes of those already-pending events in `dids.flat()` order.",
+                      "items": {
+                        "type": "integer"
+                      }
                     },
                     "rejected": {
                       "type": "integer",
@@ -1505,9 +1518,20 @@
                         "type": "integer"
                       }
                     },
+                    "capacityDeferred": {
+                      "type": "integer",
+                      "description": "Number of valid events refused because transient admission capacity was full."
+                    },
+                    "capacityDeferredIndices": {
+                      "type": "array",
+                      "description": "Zero-based indexes of retryable capacity-refused events in `dids.flat()` order.",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
                     "total": {
                       "type": "integer",
-                      "description": "Total number of events in the queue after this import."
+                      "description": "Total number of staged, processing, and retained-pending events."
                     }
                   }
                 }
@@ -1628,6 +1652,17 @@
     "/batch/import": {
       "post": {
         "summary": "Import a batch of DID events",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-MDIP-Index-Epoch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Expected index epoch from index export. Old-epoch work is rejected after a database reset."
+          }
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -1721,7 +1756,14 @@
                     },
                     "processed": {
                       "type": "integer",
-                      "description": "Number of events recognized as duplicates."
+                      "description": "Number of events already staged, processing, or retained pending."
+                    },
+                    "processedIndices": {
+                      "type": "array",
+                      "description": "Zero-based indexes of those already-pending events in the submitted batch.",
+                      "items": {
+                        "type": "integer"
+                      }
                     },
                     "rejected": {
                       "type": "integer",
@@ -1734,9 +1776,38 @@
                         "type": "integer"
                       }
                     },
+                    "capacityDeferred": {
+                      "type": "integer",
+                      "description": "Number of valid events refused because transient admission capacity was full."
+                    },
+                    "capacityDeferredIndices": {
+                      "type": "array",
+                      "description": "Zero-based indexes of retryable capacity-refused events in the submitted batch.",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
                     "total": {
                       "type": "integer",
-                      "description": "The total event queue size after this import."
+                      "description": "Total number of staged, processing, and retained-pending events."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The expected index epoch changed. Refresh the index and discard old synchronization work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "enum": [
+                        "gatekeeper_index_epoch_changed"
+                      ]
                     }
                   }
                 }
@@ -1851,6 +1922,15 @@
         "summary": "Remove specified DIDs from the queue",
         "parameters": [
           {
+            "in": "header",
+            "name": "X-MDIP-Index-Epoch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Expected index epoch from index export. Old-epoch work is rejected after a database reset."
+          },
+          {
             "in": "path",
             "name": "registry",
             "required": true,
@@ -1920,6 +2000,24 @@
               "application/json": {
                 "schema": {
                   "type": "boolean"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The expected index epoch changed. Refresh the index and discard old synchronization work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "enum": [
+                        "gatekeeper_index_epoch_changed"
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -1996,10 +2094,10 @@
     },
     "/db/verify": {
       "get": {
-        "summary": "Check all DIDs in the database",
+        "summary": "Verify stored DID signatures and repair conclusively invalid histories",
         "responses": {
           "200": {
-            "description": "Resolution and expiry results for all DIDs in the database.",
+            "description": "Cryptographic audit and expiry-repair results. Missing dependencies or unsupported historical formats return an incomplete-audit error without deleting those histories.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2011,7 +2109,7 @@
                     },
                     "verified": {
                       "type": "integer",
-                      "description": "The count of cached or successfully resolved DIDs retained."
+                      "description": "The count of successfully audited DIDs retained."
                     },
                     "expired": {
                       "type": "integer",
@@ -2019,7 +2117,7 @@
                     },
                     "invalid": {
                       "type": "integer",
-                      "description": "The count of DIDs that failed resolution and were removed."
+                      "description": "The count of histories with conclusively invalid signatures that were removed."
                     }
                   }
                 }
@@ -2042,7 +2140,18 @@
     "/events/process": {
       "post": {
         "summary": "Process queued events",
-        "description": "Iterates over all queued events, importing them if they are valid (adding or merging). Continues until no more new events can be processed. If `processEvents` is already running, it may return `{ busy: true }` to indicate that processing is in progress.\n",
+        "description": "Processes one bounded page of queued events, importing them if they are valid (adding or merging). Call again while `hasMore` is true. If `processEvents` is already running, it may return `{ busy: true }` to indicate that processing is in progress.\n",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-MDIP-Index-Epoch",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Expected index epoch from index export. Old-epoch work is rejected after a database reset."
+          }
+        ],
         "responses": {
           "200": {
             "description": "A summary of how many events were added, merged, rejected, or still pending in the queue. Or `{ busy: true }` if processing is already underway.\n",
@@ -2076,7 +2185,22 @@
                         },
                         "pending": {
                           "type": "integer",
-                          "description": "Number of events still left in the queue after processing."
+                          "description": "Number of retained unresolved events after this page."
+                        },
+                        "hasMore": {
+                          "type": "boolean",
+                          "description": "True when another bounded processing page can run immediately."
+                        },
+                        "capacityDeferred": {
+                          "type": "integer",
+                          "description": "Number of staged events refused from retained pending capacity."
+                        },
+                        "capacityDeferredHashes": {
+                          "type": "array",
+                          "description": "Content-verified operation hashes for retryable capacity-refused events.",
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "acceptedHashes": {
                           "type": "array",
@@ -2098,10 +2222,35 @@
                           "items": {
                             "type": "object"
                           }
+                        },
+                        "rejectedEvents": {
+                          "type": "array",
+                          "description": "Exact event envelopes rejected during this processing run, including registry and ordering metadata.",
+                          "items": {
+                            "type": "object"
+                          }
                         }
                       }
                     }
                   ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The expected index epoch changed. Refresh the index and discard old synchronization work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "enum": [
+                        "gatekeeper_index_epoch_changed"
+                      ]
+                    }
+                  }
                 }
               }
             }

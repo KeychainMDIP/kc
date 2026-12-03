@@ -22,6 +22,7 @@ import {
 import {
     getExpectedOrderedCatchupRequestDecision,
     getOrderedCatchupDecision,
+    type OrderedCatchupDecision,
 } from './ordered-catchup.js';
 import type {
     createOrderedCatchupCoordinator,
@@ -64,8 +65,11 @@ function shortName(peerKey: string): string {
 export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
     const activeWork = new Set<Promise<unknown>>();
     let outboundStartInProgress = false;
+    let orderedCatchupPending = false;
     let accepting = true;
     let shutdownPromise: Promise<void> | null = null;
+    let recoveryGeneration = 0;
+    const recoveryRepairs = new Set<string>();
 
     function trackWork<T>(task: Promise<T>): Promise<T> {
         activeWork.add(task);
@@ -88,7 +92,8 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
     }
 
     function supportsPeerNegentropyTransport(conn: ConnectionInfo): boolean {
-        return supportsPeerNegentropy(conn.capabilities, options.negentropyVersion)
+        return !conn.legacyTransportQuarantined
+            && supportsPeerNegentropy(conn.capabilities, options.negentropyVersion)
             && conn.peerTransportFramingVersion === options.transportFramingVersion;
     }
 
@@ -145,6 +150,7 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
         modeReason: ConnectSyncModeReason | 'ordered_catchup_complete' | null = null,
         initiatorOverride?: boolean,
     ): Promise<boolean> {
+        if (!options.getImportPipeline().available) return false;
         const ordered = options.getOrderedCatchupCoordinator();
         ordered.expireServerExpectation(peerKey);
         if (ordered.hasActiveForPeer(peerKey)) {
@@ -161,35 +167,80 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
 
     async function startOrderedCatchupSession(
         peerKey: string,
-        decisionReason: string,
-        gap: number,
     ): Promise<void> {
         const conn = options.getConnection(peerKey);
-        if (!conn || !await options.waitForInitialPing(peerKey, conn)) {
+        if (!conn || !await options.waitForInitialPing(peerKey, conn) || !accepting) {
             return;
         }
 
         const negentropy = options.getNegentropyCoordinator();
         const ordered = options.getOrderedCatchupCoordinator();
         const pipeline = options.getImportPipeline();
-        if (conn.negentropySynced
-            || negentropy.hasActiveSession(peerKey)
-            || negentropy.getActiveSessionCount() > 0
-            || ordered.hasActiveOutbound()
-            || pipeline.queued > 0
-            || pipeline.running > 0) {
+        if (conn.negentropySynced || !pipeline.available || ordered.hasActiveOutbound()) {
             return;
         }
 
-        conn.orderedCatchupAttempted = true;
-        if (ordered.startClient(peerKey, decisionReason, gap)) {
-            conn.syncMode = 'negentropy';
-            conn.syncStarted = true;
+        orderedCatchupPending = true;
+        try {
+            // Stop fallback reconciliation, then finish already admitted work before switching modes.
+            negentropy.interruptForOrderedCatchup();
+            await pipeline.waitForIdle();
+            const localOperationCount = await options.getSyncStore().count();
+            if (!accepting || options.getConnection(peerKey) !== conn
+                || conn.negentropySynced || !pipeline.available || ordered.hasActiveOutbound()
+                || !supportsPeerNegentropyTransport(conn)) {
+                return;
+            }
+            const decision = getOrderedCatchupDecision({
+                localOperationCount,
+                peerCapabilities: conn.capabilities,
+                requiredVersion: options.orderedCatchupVersion,
+                windowSize: options.windowSize,
+            });
+            if (decision.useOrderedCatchup) {
+                conn.orderedCatchupAttempted = true;
+                if (ordered.startClient(peerKey, decision.reason, decision.gap)) {
+                    conn.syncMode = 'negentropy';
+                    conn.syncStarted = true;
+                }
+            }
+        }
+        finally {
+            orderedCatchupPending = false;
         }
     }
 
-    async function maybeStartPeerSync(peerKey: string, source: SyncSource = 'connect'): Promise<void> {
-        if (!accepting) {
+    function preferredOrderedPeer(localOperationCount: number): {
+        peerKey: string;
+        decision: OrderedCatchupDecision;
+    } | undefined {
+        let preferred: ReturnType<typeof preferredOrderedPeer>;
+        for (const peerKey of options.getPeerKeys()) {
+            const conn = options.getConnection(peerKey);
+            if (!conn || !conn.initialPingSent || conn.negentropySynced || conn.orderedCatchupAttempted
+                || !supportsPeerNegentropyTransport(conn)
+                || options.getOrderedCatchupCoordinator().hasActiveForPeer(peerKey)) {
+                continue;
+            }
+            const decision = getOrderedCatchupDecision({
+                localOperationCount,
+                peerCapabilities: conn.capabilities,
+                requiredVersion: options.orderedCatchupVersion,
+                windowSize: options.windowSize,
+            });
+            if (decision.useOrderedCatchup && (!preferred || decision.gap > preferred.decision.gap)) {
+                preferred = { peerKey, decision };
+            }
+        }
+        return preferred;
+    }
+
+    async function maybeStartPeerSync(
+        peerKey: string,
+        source: SyncSource = 'connect',
+        orderedOnly = false,
+    ): Promise<void> {
+        if (!accepting || !options.getImportPipeline().available) {
             return;
         }
         const conn = options.getConnection(peerKey);
@@ -199,16 +250,16 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
 
         let mode: SyncMode | 'unknown' | null;
         let modeReason: ConnectSyncModeReason | null = null;
+        const alreadyStarted = conn.syncStarted;
 
         if (source === 'connect') {
             const decision = choosePeerSyncMode(conn);
             mode = decision.mode;
             modeReason = decision.reason;
             conn.syncMode = mode ?? 'unknown';
-            if (conn.syncStarted) {
-                return;
+            if (!alreadyStarted) {
+                options.syncStats.modeSelectionsTotal += 1;
             }
-            options.syncStats.modeSelectionsTotal += 1;
         } else {
             mode = conn.syncMode;
         }
@@ -234,47 +285,52 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
             return;
         }
 
-        if (source === 'connect') {
+        if (source === 'connect' && !alreadyStarted) {
             options.syncStats.modeSelectionsNegentropy += 1;
         }
 
+        if (outboundStartInProgress) {
+            return;
+        }
         const pipeline = options.getImportPipeline();
-        if (outboundStartInProgress || pipeline.queued > 0 || pipeline.running > 0) {
+        if (!pipeline.available || !preferredOrderedPeer(0) && (orderedOnly
+            || options.getNegentropyCoordinator().getActiveSessionCount() > 0
+            || pipeline.queued > 0 || pipeline.running > 0)) {
             return;
         }
 
         outboundStartInProgress = true;
         try {
             const negentropy = options.getNegentropyCoordinator();
-            const initiator = options.getNodeKey().localeCompare(peerKey) < 0;
+            const initiator = recoveryRepairs.has(peerKey) || options.getNodeKey().localeCompare(peerKey) < 0;
             const hasActiveSession = negentropy.hasActiveSession(peerKey)
                 || ordered.hasActiveForPeer(peerKey);
             const activeNegentropySessions = negentropy.getActiveSessionCount();
             ordered.expireServerExpectation(peerKey);
             let orderedCatchupActive = ordered.hasActiveForPeer(peerKey);
 
-            conn.syncStarted = true;
             if (conn.negentropySynced) {
                 return;
             }
 
             const store = options.getSyncStore();
             const localOperationCount = await store.count();
-            if (!accepting || options.getConnection(peerKey) !== conn) {
+            if (!accepting || !options.getImportPipeline().available || options.getConnection(peerKey) !== conn) {
                 return;
             }
-            if (!conn.orderedCatchupAttempted) {
-                const decision = getOrderedCatchupDecision({
-                    localOperationCount,
-                    peerCapabilities: conn.capabilities,
-                    requiredVersion: options.orderedCatchupVersion,
-                    windowSize: options.windowSize,
-                });
-                if (decision.useOrderedCatchup && !hasActiveSession && activeNegentropySessions === 0) {
-                    await startOrderedCatchupSession(peerKey, decision.reason, decision.gap);
-                    return;
-                }
+            const preferred = preferredOrderedPeer(localOperationCount);
+            if (preferred) {
+                await startOrderedCatchupSession(preferred.peerKey);
+                return;
             }
+            if (orderedOnly) {
+                return;
+            }
+
+            if (pipeline.queued > 0 || pipeline.running > 0 || source === 'connect' && alreadyStarted) {
+                return;
+            }
+            conn.syncStarted = true;
 
             if (source === 'connect'
                 && initiator
@@ -328,20 +384,17 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
                 || options.getConnection(peerKey) !== conn) {
                 return;
             }
-            await startNegentropySession(peerKey, source, modeReason);
+            await startNegentropySession(peerKey, source, modeReason, initiator);
         }
         finally {
             outboundStartInProgress = false;
         }
     }
 
-    async function schedulePreferredSyncs(): Promise<void> {
+    async function schedulePreferredSyncs(orderedOnly = false): Promise<void> {
         const negentropy = options.getNegentropyCoordinator();
-        if (negentropy.getActiveSessionCount() !== 0) {
-            return;
-        }
         for (const peerKey of options.getPeerKeys()) {
-            await maybeStartPeerSync(peerKey, 'periodic');
+            await maybeStartPeerSync(peerKey, 'periodic', orderedOnly);
             if (!accepting || negentropy.getActiveSessionCount() > 0) {
                 return;
             }
@@ -418,7 +471,18 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
 
     async function handleNegentropySessionClosed(peerKey: string, reason: string): Promise<void> {
         options.getOrderedCatchupCoordinator().finishTransition(peerKey);
-        if (accepting && reason !== 'ordered_catchup_active') {
+        if (reason === 'complete') recoveryRepairs.delete(peerKey);
+        if (recoveryRepairs.has(peerKey)) {
+            const conn = options.getConnection(peerKey);
+            if (conn) {
+                conn.negentropySynced = false;
+                if (reason === 'gatekeeper_processing_unavailable') conn.lastNegentropyAttemptAt = 0;
+            }
+        }
+        if (accepting
+            && reason !== 'ordered_catchup_active'
+            && reason !== 'gatekeeper_reset'
+            && reason !== 'snapshot_busy') {
             await schedulePreferredSyncs();
         }
     }
@@ -442,11 +506,12 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
         }
 
         if (message.type === 'neg_open') {
+            await schedulePreferredSyncs(true);
             const ordered = options.getOrderedCatchupCoordinator();
             const state = ordered.getPeerState(peerKey);
             await options.getNegentropyCoordinator().handleMessage(peerKey, message, {
                 activeSessionId: ordered.getActiveSessionId(peerKey),
-                globalActive: ordered.hasActiveOutbound(),
+                globalActive: orderedCatchupPending || ordered.hasActiveOutbound(),
                 peerActive: ordered.hasActiveForPeer(peerKey),
                 transitionActive: state.transitionActive,
             });
@@ -484,6 +549,7 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
     }
 
     function handleDisconnected(peerKey: string, reason: string): void {
+        recoveryRepairs.delete(peerKey);
         options.getOrderedCatchupCoordinator().removePeer(peerKey, reason);
         options.getNegentropyCoordinator().removePeer(peerKey, reason);
     }
@@ -511,6 +577,7 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
     }
 
     function resetAfterGatekeeperReset(sync: BootstrapResult): void {
+        recoveryRepairs.clear();
         const negentropy = options.getNegentropyCoordinator();
         const activeSessions = negentropy.getActiveSessionCount();
         const peerKeys = options.getPeerKeys();
@@ -551,8 +618,22 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
     }
 
     async function handleIndexRefreshed(source: string, sync: BootstrapResult): Promise<void> {
+        const recovered = (sync.processingRecoveryGeneration ?? 0) > recoveryGeneration;
+        if (recovered) recoveryGeneration = sync.processingRecoveryGeneration!;
         if (sync.resetReason) {
             resetAfterGatekeeperReset(sync);
+        }
+        else if (recovered) {
+            // Gossip skipped during the local pause can fall outside an older reconciliation snapshot.
+            for (const peerKey of options.getPeerKeys()) {
+                const conn = options.getConnection(peerKey);
+                if (conn) {
+                    recoveryRepairs.add(peerKey);
+                    conn.negentropySynced = false;
+                    conn.lastNegentropyAttemptAt = 0;
+                }
+            }
+            options.getNegentropyCoordinator().reset('gatekeeper_processing_unavailable');
         }
         await options.getNegentropyCoordinator().handleIndexRefreshed(source, sync);
         if (!accepting) {
@@ -562,6 +643,9 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
         log.debug({ source, sync }, 'gatekeeper index sync complete');
         if (sync.resetReason) {
             await restartAfterGatekeeperReset();
+        }
+        else if (recovered) {
+            await schedulePreferredSyncs();
         }
     }
 
@@ -575,6 +659,7 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
     function shutdown(): Promise<void> {
         if (!shutdownPromise) {
             accepting = false;
+            recoveryRepairs.clear();
             outboundStartInProgress = false;
             shutdownPromise = Promise.allSettled([...activeWork]).then(() => undefined);
         }
@@ -621,17 +706,25 @@ export function createPeerSyncCoordinator(options: PeerSyncCoordinatorOptions) {
         handleOrderedCatchupComplete(outcome: OrderedCatchupOutcome): Promise<boolean> {
             return tracked(() => handleOrderedCatchupComplete(outcome), false);
         },
-        handleOrderedCatchupFailure(): void {
-            // Periodic scheduling retries failed handoffs.
+        handleOrderedCatchupFailure(outcome: OrderedCatchupOutcome): void {
+            if (outcome.reason === 'gatekeeper_processing_unavailable') {
+                const conn = options.getConnection(outcome.peerKey);
+                if (conn) {
+                    conn.orderedCatchupAttempted = false;
+                    conn.syncStarted = false;
+                }
+            }
         },
         handleNegentropySessionClosed(peerKey: string, reason: string): Promise<void> {
             return tracked(() => handleNegentropySessionClosed(peerKey, reason), undefined);
         },
         canStartBackgroundPrebuild(): boolean {
-            return accepting && !options.getOrderedCatchupCoordinator().hasActiveOutbound();
+            return accepting && !orderedCatchupPending && !options.getOrderedCatchupCoordinator().hasActiveOutbound();
         },
         reset(): void {
             outboundStartInProgress = false;
+            recoveryGeneration = 0;
+            recoveryRepairs.clear();
         },
         shutdown,
     };

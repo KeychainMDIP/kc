@@ -4,7 +4,7 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError, UnknownIDError } from '@mdip/common/errors';
+import { UnknownIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { generateCID } from '@mdip/ipfs/utils';
 
@@ -65,12 +65,8 @@ describe('createImage', () => {
     });
 
     it('should throw an exception on invalid image buffer', async () => {
-        try {
-            await keymaster.createImage(Buffer.from('mock'));
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: buffer');
-        }
+        await expect(keymaster.createImage(Buffer.from('mock')))
+            .rejects.toHaveProperty('message', 'Invalid parameter: buffer');
     });
 });
 
@@ -162,12 +158,8 @@ describe('updateImage', () => {
         await keymaster.createId('Bob');
         const dataDid = await keymaster.createImage(mockImage);
 
-        try {
-            await keymaster.updateImage(dataDid, Buffer.from('mock'));
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: buffer');
-        }
+        await expect(keymaster.updateImage(dataDid, Buffer.from('mock')))
+            .rejects.toHaveProperty('message', 'Invalid parameter: buffer');
     });
 });
 
@@ -204,12 +196,7 @@ describe('getImage', () => {
     it('should throw an exception on get invalid image', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            await keymaster.getImage('bogus');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.getImage('bogus')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 

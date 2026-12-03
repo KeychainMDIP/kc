@@ -8,6 +8,10 @@ import {
 import { childLogger, createConsoleLogger, type LoggerLike } from '@mdip/common/logger';
 import { IPFSClient } from '@mdip/ipfs/types';
 import {
+    DIDLifecycle,
+    ExpirationContinuation,
+    CollectExpiredDIDsOptions,
+    CollectExpiredDIDsResult,
     BlockId,
     BlockInfo,
     CheckDIDsOptions,
@@ -15,7 +19,6 @@ import {
     GatekeeperInterface,
     GatekeeperEvent,
     GatekeeperOptions,
-    ImportEventsResult,
     Operation,
     MdipDocument,
     ResolveDIDOptions,
@@ -43,6 +46,11 @@ export {
     resolveDIDFromEvents,
 } from './did-resolver.js';
 
+import { LIFECYCLE_PAGE_SIZE, lifecycleLimit } from './db/lifecycle.js';
+
+const MAX_HISTORY_CID_CACHE_ENTRIES = 10_000;
+const MAX_HISTORY_CID_CACHE_BYTES = 64 * 1024 * 1024;
+
 enum ImportStatus {
     ADDED = 'added',
     MERGED = 'merged',
@@ -50,15 +58,58 @@ enum ImportStatus {
     DEFERRED = 'deferred',
 }
 
-const retryableResolutionErrors = new WeakSet<object>();
+const MAX_PENDING_EVENT_COUNT = 10_000;
+const MAX_PENDING_EVENT_BYTES = 64 * 1024 * 1024;
+const MAX_EVENT_PAGE_COUNT = 300;
+const MAX_EVENT_PAGE_BYTES = 512 * 1024;
+// A full operation page needs bounded headroom for canonical DID/opid envelope fields.
+const MAX_TRANSIENT_EVENT_BYTES = 1280 * 1024;
+// Longer controller chains stay valid but use one conservative mutation watch.
+const MAX_PENDING_DEPENDENCIES = 32;
+
+interface QueuedGatekeeperEvent {
+    event: GatekeeperEvent;
+    key: string;
+    bytes: number;
+}
+
+type EventQueueState = 'staged' | 'processing' | 'pending';
+
+interface EventQueueRecord {
+    entry: QueuedGatekeeperEvent;
+    state: EventQueueState;
+}
+
+interface PendingEventRetry {
+    dependencies: string[];
+    ready: boolean;
+}
+
+const resolutionDependencies = new WeakMap<object, string[]>();
+
+class IncompleteDatabaseAuditError extends Error {
+    constructor(did: string, reason: string, cause?: unknown) {
+        super(`Database audit incomplete for ${did}: ${reason}`, { cause });
+        this.name = 'IncompleteDatabaseAuditError';
+    }
+}
+
+class InvalidDatabaseSignatureError extends Error {
+    constructor(readonly did: string) { super(`Invalid stored signature for ${did}`); }
+}
 
 export default class Gatekeeper implements GatekeeperInterface {
     private db: GatekeeperDb;
-    private eventsQueue: GatekeeperEvent[];
-    private deferredEvents = new WeakSet<GatekeeperEvent>();
-    private processingEventCount = 0;
-    private readonly eventsSeen: Record<string, boolean>;
-    private verifiedDIDs: Record<string, boolean>;
+    private stagedEvents: QueuedGatekeeperEvent[];
+    private pendingEvents: QueuedGatekeeperEvent[];
+    private readonly eventStates: Map<string, EventQueueRecord>;
+    private transientEventCount: number;
+    private transientEventBytes: number;
+    private pendingEventCount: number;
+    private pendingEventBytes: number;
+    private pendingPassRemaining: number;
+    private pendingPassProgress: boolean;
+    private preferStagedEvents: boolean;
     private mutationRevision: number;
     private isProcessingEvents: boolean;
     private ipfs?: IPFSClient;
@@ -68,12 +119,24 @@ export default class Gatekeeper implements GatekeeperInterface {
     private readonly maxOpBytes: number;
     private readonly maxQueueSize: number;
     private readonly ipfsEnabled: boolean;
+    private maxPendingEventCount = MAX_PENDING_EVENT_COUNT;
+    private maxPendingEventBytes = MAX_PENDING_EVENT_BYTES;
+    private maxEventPageCount = MAX_EVENT_PAGE_COUNT;
+    private maxEventPageBytes = MAX_EVENT_PAGE_BYTES;
+    private maxTransientEventBytes = MAX_TRANSIENT_EVENT_BYTES;
     supportedRegistries: string[];
     private didLocks = new Map<string, Promise<void>>();
     private controllerGraphLock: Promise<void> = Promise.resolve();
-    private activeMutations = new Set<string>();
-    private pendingExpiredControllers = new Map<string, string>();
     private verifyDbInFlight?: Promise<VerifyDbResult>;
+    private eventQueueBarrier: Promise<void> = Promise.resolve();
+    private eventQueueWork = new Set<Promise<unknown>>();
+    private pendingRetryStates = new Map<string, PendingEventRetry>();
+    private pendingDependents = new Map<string, Set<string>>();
+    private deferredDependencies = new WeakMap<GatekeeperEvent, string[]>();
+    private historicalOperationCids = new Map<string, string>();
+    private historicalOperationCidBytes = 0;
+    private maxHistoryCidCacheEntries = MAX_HISTORY_CID_CACHE_ENTRIES;
+    private maxHistoryCidCacheBytes = MAX_HISTORY_CID_CACHE_BYTES;
     constructor(options: GatekeeperOptions) {
         if (!options || !options.db) {
             throw new InvalidParameterError('missing options.db');
@@ -84,9 +147,16 @@ export default class Gatekeeper implements GatekeeperInterface {
             ? createConsoleLogger(options.console)
             : childLogger({ service: 'gatekeeper' });
 
-        this.eventsQueue = [];
-        this.eventsSeen = {};
-        this.verifiedDIDs = {};
+        this.stagedEvents = [];
+        this.pendingEvents = [];
+        this.eventStates = new Map();
+        this.transientEventCount = 0;
+        this.transientEventBytes = 0;
+        this.pendingEventCount = 0;
+        this.pendingEventBytes = 0;
+        this.pendingPassRemaining = 0;
+        this.pendingPassProgress = false;
+        this.preferStagedEvents = true;
         this.mutationRevision = 0;
         this.isProcessingEvents = false;
         this.ipfsEnabled = options.ipfsEnabled ?? true;
@@ -111,9 +181,74 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
     }
 
-    private clearEventsSeen(): void {
-        for (const key of Object.keys(this.eventsSeen)) {
-            delete this.eventsSeen[key];
+    private clearEventQueues(): void {
+        this.stagedEvents = [];
+        this.pendingEvents = [];
+        this.eventStates.clear();
+        this.transientEventCount = 0;
+        this.transientEventBytes = 0;
+        this.pendingEventCount = 0;
+        this.pendingEventBytes = 0;
+        this.pendingPassRemaining = 0;
+        this.pendingPassProgress = false;
+        this.preferStagedEvents = true;
+        this.pendingRetryStates.clear();
+        this.pendingDependents.clear();
+    }
+
+    private clearPendingRetry(key: string): void {
+        const retry = this.pendingRetryStates.get(key);
+        if (retry) {
+            for (const dependency of retry.dependencies) {
+                const dependents = this.pendingDependents.get(dependency)!;
+                dependents.delete(key);
+                if (dependents.size === 0) {
+                    this.pendingDependents.delete(dependency);
+                }
+            }
+            this.pendingRetryStates.delete(key);
+        }
+    }
+
+    private setPendingRetry(key: string, dependencies: string[], ready: boolean): void {
+        this.clearPendingRetry(key);
+        this.pendingRetryStates.set(key, { dependencies, ready });
+        for (const dependency of dependencies) {
+            const dependents = this.pendingDependents.get(dependency) ?? new Set<string>();
+            dependents.add(key);
+            this.pendingDependents.set(dependency, dependents);
+        }
+        this.pendingPassProgress ||= ready;
+    }
+
+    private dependencyError(detail: string, did?: string, visited?: Set<string>): InvalidOperationError {
+        const error = new InvalidOperationError(detail);
+        if (did) {
+            const dependencies = visited && visited.size > MAX_PENDING_DEPENDENCIES
+                ? new Set(['*'])
+                : new Set(visited);
+            dependencies.add(this.didKey(did));
+            resolutionDependencies.set(error, dependencies.has('*') || dependencies.size > MAX_PENDING_DEPENDENCIES
+                ? ['*']
+                : Array.from(dependencies));
+        }
+        return error;
+    }
+
+    private withEventQueueWork<T>(fn: () => Promise<T>): Promise<T> {
+        const work = this.eventQueueBarrier.then(fn).finally(() => {
+            this.eventQueueWork.delete(work);
+        });
+        this.eventQueueWork.add(work);
+        return work;
+    }
+
+    private async assertIndexEpoch(expectedIndexEpoch?: string): Promise<void> {
+        if (expectedIndexEpoch !== undefined &&
+            expectedIndexEpoch !== (await this.db.getLifecycleMetadata()).epoch) {
+            throw Object.assign(new Error('Gatekeeper index epoch changed'), {
+                code: 'gatekeeper_index_epoch_changed',
+            });
         }
     }
 
@@ -129,33 +264,25 @@ export default class Gatekeeper implements GatekeeperInterface {
         return !!operationDID && this.didKey(did) === this.didKey(operationDID);
     }
 
-    private async readForResolution<T>(read: () => Promise<T>): Promise<T> {
-        try {
-            return await read();
-        }
-        catch (error) {
-            if (typeof error === 'object' && error !== null) {
-                retryableResolutionErrors.add(error);
-            }
-            throw error;
-        }
-    }
-
-    private invalidateVerifiedDID(did: string): void {
+    private noteDIDMutation(did: string): void {
         this.mutationRevision += 1;
-        delete this.verifiedDIDs[this.didKey(did)];
+        for (const dependency of [this.didKey(did), '*']) {
+            for (const eventKey of this.pendingDependents.get(dependency) ?? []) {
+                if (this.eventStates.get(eventKey)?.state === 'pending') {
+                    this.pendingRetryStates.get(eventKey)!.ready = true;
+                    this.pendingPassProgress = true;
+                }
+            }
+        }
     }
 
     private async mutateDID<T>(did: string, fn: () => Promise<T>): Promise<T> {
-        const key = this.didKey(did);
-        this.activeMutations.add(key);
-        this.invalidateVerifiedDID(did);
         try {
             return await fn();
         }
         finally {
-            this.invalidateVerifiedDID(did);
-            this.activeMutations.delete(key);
+            // A write can commit before its caller receives a storage error.
+            this.noteDIDMutation(did);
         }
     }
 
@@ -199,262 +326,399 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
     }
 
+    private maintenanceLock: Promise<void> = Promise.resolve();
+
+    private withMaintenance<T>(fn: () => Promise<T>): Promise<T> {
+        const result = this.maintenanceLock.then(fn, fn);
+        this.maintenanceLock = result.then(() => undefined, () => undefined);
+        return result;
+    }
+
+    private withDIDsAndGraph<T>(dids: string[], fn: () => Promise<T>): Promise<T> {
+        const keys = [...new Set(dids.map(did => this.didKey(did)))].sort();
+        const lock = (index: number): Promise<T> => index < keys.length
+            ? this.withDidLock(keys[index], () => lock(index + 1))
+            : this.withControllerGraphLock(fn);
+        return lock(0);
+    }
+
+    private lifecycleDID(row: DIDLifecycle): string {
+        return row.did.startsWith('did:') ? row.did : `${this.didPrefix}:${row.suffix}`;
+    }
+
+    private async currentExpiration(did: string): Promise<{ doc: MdipDocument; expiresAt?: number }> {
+        const doc = await this.resolveDID(did);
+        if (doc.didResolutionMetadata?.error) throw new Error(`Cannot resolve expiration candidate ${did}`);
+        const time = doc.mdip?.validUntil ? Date.parse(doc.mdip.validUntil) : NaN;
+        return { doc, expiresAt: Number.isFinite(time) ? time : undefined };
+    }
+
+    async collectExpiredDIDs(options: CollectExpiredDIDsOptions = {}): Promise<CollectExpiredDIDsResult> {
+        const limit = lifecycleLimit(options.limit ?? LIFECYCLE_PAGE_SIZE);
+        return this.withMaintenance(() => this.collectExpiredDIDsPage(options, limit));
+    }
+
+    private async collectExpiredDIDsPage(
+        options: CollectExpiredDIDsOptions,
+        limit: number,
+        onRemoved?: (did: string) => void,
+    ): Promise<CollectExpiredDIDsResult> {
+        const metadata = await this.db.getLifecycleMetadata();
+        const pass: ExpirationContinuation = options.continuation
+            ? copyJSON(options.continuation)
+            : { epoch: metadata.epoch, cutoff: Date.now(), dueComplete: false, jobsComplete: false, next: 'job' };
+        this.validateExpirationPass(pass, metadata.epoch);
+        const totals = { examined: 0, expired: 0, deferred: 0 };
+        const seen = new Set<string>();
+        const removedSuffixes = new Set<string>();
+        const removed = (did: string): void => {
+            const suffix = this.didKey(did);
+            seen.add(suffix);
+            if (!removedSuffixes.has(suffix)) {
+                removedSuffixes.add(suffix);
+                totals.expired += 1;
+                this.noteDIDMutation(did);
+                onRemoved?.(did);
+            }
+        };
+        try {
+            while (totals.examined < limit && (!pass.dueComplete || !pass.jobsComplete)) {
+                const jobs = !pass.jobsComplete && (pass.next === 'job' || pass.dueComplete);
+                pass.next = jobs ? 'due' : 'job';
+                const rows = jobs
+                    ? await this.db.getExpirationJobs(1, pass.jobCursor)
+                    : await this.db.getDueDIDs(pass.cutoff, 1, pass.dueCursor);
+                const row = rows[0];
+                if (!row) {
+                    if (jobs) pass.jobsComplete = true;
+                    else pass.dueComplete = true;
+                    continue;
+                }
+                const previousJobCursor = pass.jobCursor;
+                if (jobs) pass.jobCursor = row.suffix;
+                else pass.dueCursor = { expiresAt: row.expiresAt!, suffix: row.suffix };
+                if (seen.has(row.suffix)) {
+                    totals.examined += 1;
+                    continue;
+                }
+                seen.add(row.suffix);
+                const before = totals.examined;
+                const did = this.lifecycleDID(row);
+                try {
+                    if (row.type === 'agent') {
+                        const resume = await this.collectExpiredAgent(row, pass, limit, jobs, totals, removed);
+                        if (resume) {
+                            // An unfinished job may sort before the current job-page position.
+                            pass.jobCursor = jobs ? previousJobCursor : undefined;
+                            pass.jobsComplete = false;
+                            break;
+                        }
+                    } else {
+                        totals.examined += 1;
+                        const deleted = await this.withDIDsAndGraph([did], async () => {
+                            await this.assertExpirationEpoch(pass.epoch);
+                            const current = await this.db.getLifecycle(did);
+                            if (!current || current.unresolved || current.type === 'agent') return false;
+                            const { doc, expiresAt } = await this.currentExpiration(did);
+                            if (doc.mdip?.type === 'agent' || expiresAt === undefined || expiresAt >= pass.cutoff) return false;
+                            return !!await this.db.deleteEvents(did, { epoch: pass.epoch, revision: current.revision });
+                        });
+                        if (deleted) removed(did);
+                        else totals.deferred += 1;
+                    }
+                } catch (error) {
+                    await this.assertExpirationEpoch(pass.epoch);
+                    if (totals.examined === before) totals.examined += 1;
+                    totals.deferred += 1;
+                    this.log.error({ err: error, did }, 'Expiration candidate deferred');
+                }
+            }
+            await this.assertExpirationEpoch(pass.epoch);
+        } catch (error) {
+            const failure = new Error('Expiration collection interrupted', { cause: error });
+            Object.assign(failure, { progress: { ...totals }, continuation: pass });
+            throw failure;
+        }
+        const hasMore = !pass.dueComplete || !pass.jobsComplete;
+        return { ...totals, hasMore, ...(hasMore && { continuation: pass }) };
+    }
+
+    private validateExpirationPass(pass: ExpirationContinuation, epoch: string): void {
+        if (pass.epoch !== epoch) throw new Error('Expiration pass invalidated by database reset');
+        const validInstant = (time: number) => Number.isSafeInteger(time) && Math.abs(time) <= 8_640_000_000_000_000;
+        if (!validInstant(pass.cutoff) || pass.cutoff > Date.now() ||
+            typeof pass.dueComplete !== 'boolean' || typeof pass.jobsComplete !== 'boolean' ||
+            (pass.next !== undefined && pass.next !== 'due' && pass.next !== 'job') ||
+            (pass.jobCursor !== undefined && (typeof pass.jobCursor !== 'string' || !pass.jobCursor)) ||
+            (pass.dueCursor !== undefined && (!pass.dueCursor || typeof pass.dueCursor !== 'object' ||
+                !validInstant(pass.dueCursor.expiresAt) || typeof pass.dueCursor.suffix !== 'string' || !pass.dueCursor.suffix))) {
+            throw new InvalidParameterError('expiration continuation');
+        }
+    }
+
+    private async assertExpirationEpoch(epoch: string): Promise<void> {
+        if ((await this.db.getLifecycleMetadata()).epoch !== epoch) {
+            throw new Error('Expiration pass invalidated by database reset');
+        }
+    }
+
+    private async collectExpiredAgent(
+        row: DIDLifecycle,
+        pass: ExpirationContinuation,
+        limit: number,
+        resumed: boolean,
+        totals: { examined: number; expired: number; deferred: number },
+        removed: (did: string) => void,
+    ): Promise<boolean> {
+        const did = this.lifecycleDID(row);
+        const selectedJob = await this.db.getExpirationJob(row.suffix);
+        const rootCost = resumed ? 0 : 1;
+        const capacity = limit - totals.examined - rootCost;
+        const children = capacity > 0
+            ? await this.db.getControlledDIDs(row.suffix, capacity, selectedJob?.dependentCursor)
+            : [];
+        return this.withDIDsAndGraph([did, ...children.map(child => this.lifecycleDID(child))], async () => {
+            await this.assertExpirationEpoch(pass.epoch);
+            totals.examined += rootCost;
+            const saved = await this.db.getExpirationJob(row.suffix);
+            const current = await this.db.getLifecycle(did);
+            const events = await this.db.getEvents(did);
+            let job = saved ?? { ...row };
+            if (events.length > 0) {
+                const agent = await this.currentExpiration(did);
+                if (!current || current.unresolved || agent.doc.mdip?.type !== 'agent' ||
+                    agent.expiresAt === undefined || agent.expiresAt >= pass.cutoff) {
+                    await this.db.saveExpirationJob(row.suffix, null);
+                    if (!rootCost) totals.examined += 1;
+                    totals.deferred += 1;
+                    return false;
+                }
+                if ((selectedJob?.dependentCursor !== saved?.dependentCursor) ||
+                    (saved && saved.expiresAt !== agent.expiresAt)) {
+                    // Reselect the page under its canonical locks after lifecycle changes.
+                    job = { ...current };
+                    await this.db.saveExpirationJob(row.suffix, job);
+                    if (!rootCost) totals.examined += 1;
+                    return true;
+                }
+                job = { ...job, ...current };
+            } else if (!saved || saved.expiresAt === undefined || saved.expiresAt >= pass.cutoff) {
+                if (!rootCost) totals.examined += 1;
+                totals.deferred += 1;
+                return false;
+            }
+            if (await this.db.hasUnresolvedLifecycle()) {
+                if (!rootCost) totals.examined += 1;
+                totals.deferred += 1;
+                return false;
+            }
+            await this.db.saveExpirationJob(row.suffix, job);
+            for (const child of children) {
+                totals.examined += 1;
+                const childDID = this.lifecycleDID(child);
+                try {
+                    const currentChild = await this.db.getLifecycle(childDID);
+                    const childDoc = await this.resolveDID(childDID);
+                    if (childDoc.didResolutionMetadata?.error === 'notFound') {
+                        job.dependentCursor = child.suffix;
+                        continue;
+                    }
+                    if (childDoc.didResolutionMetadata?.error || !currentChild) {
+                        throw new Error(`Cannot revalidate controlled asset ${childDID}`);
+                    }
+                    if (childDoc.mdip?.type === 'asset' && childDoc.didDocument?.controller &&
+                        this.didKey(childDoc.didDocument.controller) === row.suffix) {
+                        if (await this.db.deleteEvents(childDID, { epoch: pass.epoch, revision: currentChild.revision })) removed(childDID);
+                        else totals.deferred += 1;
+                    }
+                } catch (error) {
+                    totals.deferred += 1;
+                    this.log.error({ err: error, did: childDID }, 'Controlled expiration candidate deferred');
+                }
+                job.dependentCursor = child.suffix;
+            }
+            await this.db.saveExpirationJob(row.suffix, job);
+            const remaining = await this.db.getControlledDIDs(row.suffix, 1);
+            if (!remaining.length) {
+                if (!rootCost && totals.examined === limit) return true;
+                if (!rootCost) totals.examined += 1;
+                if (current && events.length > 0) {
+                    if (!await this.db.deleteEvents(did, { epoch: pass.epoch, revision: current.revision })) {
+                        totals.deferred += 1;
+                        return false;
+                    }
+                    removed(did);
+                }
+                await this.db.saveExpirationJob(row.suffix, null);
+                return false;
+            }
+            const after = await this.db.getControlledDIDs(row.suffix, 1, job.dependentCursor);
+            if (after.length > 0) return true;
+            // Earlier failures and arrivals are retried in the next pass, not a busy loop.
+            delete job.dependentCursor;
+            await this.db.saveExpirationJob(row.suffix, job);
+            if (!rootCost && children.length === 0) totals.examined += 1;
+            return false;
+        });
+    }
+
     verifyDb(options?: { chatty?: boolean }): Promise<VerifyDbResult> {
-        this.verifyDbInFlight ??= this.runVerifyDb(options).finally(() => {
+        this.verifyDbInFlight ??= this.withMaintenance(() => this.runVerifyDb(options)).finally(() => {
             this.verifyDbInFlight = undefined;
         });
         return this.verifyDbInFlight;
     }
 
+    private async auditHistory(
+        did: string, history: GatekeeperEvent[], ancestors = new Set<string>(), options: ResolveDIDOptions = {},
+    ): Promise<MdipDocument> {
+        const key = this.didKey(did);
+        if (!history.length || ancestors.has(key)) throw new IncompleteDatabaseAuditError(did, 'missing or cyclic controller history');
+        const visiting = new Set(ancestors).add(key);
+        const captured = copyJSON(history);
+        if (captured[0].operation.type !== 'create' || captured.slice(1).some(event => event.operation.type === 'create')) {
+            throw new IncompleteDatabaseAuditError(did, 'history must contain exactly one initial create');
+        }
+        const metadataIssues = new WeakSet<Operation>();
+        let usedMetadataIssue = false;
+        for (const event of captured) {
+            const cid = await this.generateCID(event.operation);
+            if (event.opid && event.opid !== cid) metadataIssues.add(event.operation);
+            if (event.did && this.didKey(event.did) !== key) metadataIssues.add(event.operation);
+            event.opid = cid;
+            if (event.operation.type !== 'create' && (!event.operation.did || this.didKey(event.operation.did) !== key)) metadataIssues.add(event.operation);
+        }
+        try {
+            if (!(await this.didMatchesOperation(did, captured[0].operation))) metadataIssues.add(captured[0].operation);
+        } catch (error) {
+            throw new IncompleteDatabaseAuditError(did, 'unsupported create identity', error);
+        }
+        const trustedController = async (controller: string, signed: string): Promise<MdipDocument> => {
+            const events = await this.db.getEvents(controller);
+            const confirmed = await this.auditHistory(controller, events, visiting, { confirm: true, versionTime: signed });
+            const doc = confirmed.didResolutionMetadata?.error === 'notFound'
+                ? await this.auditHistory(controller, events, visiting, { versionSequence: 1, versionTime: signed })
+                : confirmed;
+            if (!doc.didDocument || doc.didResolutionMetadata?.error) {
+                throw new IncompleteDatabaseAuditError(did, `unavailable controller ${controller}`);
+            }
+            return doc;
+        };
+        const signingKey = async (doc: MdipDocument, signed: string, seen: Set<string>): Promise<NonNullable<Operation['publicJwk']>> => {
+            const controller = doc.didDocument?.controller;
+            if (controller) {
+                const suffix = this.didKey(controller);
+                if (seen.has(suffix)) throw new IncompleteDatabaseAuditError(did, 'cyclic signing dependency');
+                seen.add(suffix);
+                return signingKey(await trustedController(controller, signed), signed, seen);
+            }
+            const jwk = doc.didDocument?.verificationMethod?.[0]?.publicKeyJwk;
+            if (!jwk) throw new IncompleteDatabaseAuditError(did, 'unavailable signing key');
+            return jwk;
+        };
+        const verify = async (operation: Operation, doc?: MdipDocument): Promise<boolean> => {
+            if (metadataIssues.has(operation)) usedMetadataIssue = true;
+            const signature = operation.signature;
+            if (!signature || !this.verifySignatureFormat(signature)) throw new IncompleteDatabaseAuditError(did, 'unsupported signature structure');
+            const jwk = operation.type === 'create' && operation.mdip?.type === 'agent'
+                ? operation.publicJwk
+                : operation.type === 'create'
+                    ? await signingKey(await trustedController(operation.controller ?? '', signature.signed), signature.signed, new Set())
+                    : await signingKey(doc!, signature.signed, new Set());
+            if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'secp256k1') {
+                throw new IncompleteDatabaseAuditError(did, 'unsupported signing key');
+            }
+            const unsigned = copyJSON(operation);
+            delete unsigned.signature;
+            const hash = this.cipher.hashJSON(unsigned);
+            let valid: boolean;
+            try {
+                valid = this.cipher.verifySig(hash, signature.value, jwk);
+            } catch (error) {
+                throw new IncompleteDatabaseAuditError(did, 'unsupported cryptographic input', error);
+            }
+            if (!valid) throw new InvalidDatabaseSignatureError(did);
+            // A newer admission policy is not evidence that a historical signature was forged.
+            try {
+                const supported = operation.type === 'create'
+                    ? await this.verifyCreateOperation(operation)
+                    : await this.verifyUpdateOperation(operation, doc!);
+                if (!supported || signature.hash !== hash) throw new Error('unsupported historical operation');
+            } catch (error) {
+                throw new IncompleteDatabaseAuditError(did, 'historical admission policy or dependency', error);
+            }
+            return true;
+        };
+        let doc: MdipDocument;
+        try {
+            doc = await resolveDIDFromEvents({
+                did, events: captured, options: { ...options, verify: true }, didPrefix: this.didPrefix,
+                verifyCreateOperation: operation => verify(operation),
+                verifyUpdateOperation: (operation, previous) => verify(operation, previous),
+            });
+        } catch (error) {
+            if (error instanceof InvalidDatabaseSignatureError || error instanceof IncompleteDatabaseAuditError) throw error;
+            throw new IncompleteDatabaseAuditError(did, 'history cannot be verified', error);
+        }
+        if (usedMetadataIssue || (doc.didResolutionMetadata?.error && doc.didResolutionMetadata.error !== 'notFound') || !doc.didDocument) {
+            throw new IncompleteDatabaseAuditError(did, 'history identity or version metadata mismatch');
+        }
+        return doc;
+    }
+
     private async runVerifyDb(options?: { chatty?: boolean }): Promise<VerifyDbResult> {
-        const chatty = options?.chatty ?? true;
+        const epoch = (await this.db.getLifecycleMetadata()).epoch;
+        const cutoff = Date.now();
         const dids = await this.getDIDs() as string[];
-        const total = dids.length;
-        const snapshotKeys = new Set(dids.map(did => this.didKey(did)));
-        const now = Date.now();
-        const inspectedDIDs = new Set<string>();
-        const expiredDIDs = new Set<string>();
-        const expiredAgents = new Set<string>();
-        const failedDIDs = new Set<string>();
-        const dependents = new Map<string, string[]>();
-        const verifyStart = chatty ? Date.now() : 0;
-        const resolveCurrent = async (did: string): Promise<{
-            doc?: MdipDocument;
-            expiresAt?: number;
-            invalid: boolean;
-            notFound?: boolean;
-            retryable?: boolean;
-        }> => {
-            try {
-                const doc = await this.resolveDID(did);
-                if (doc.didResolutionMetadata?.error) {
-                    return {
-                        invalid: true,
-                        notFound: doc.didResolutionMetadata.error === 'notFound',
-                    };
+        const snapshot = new Set(dids.map(did => this.didKey(did)));
+        const verified = new Set<string>();
+        const invalid = new Set<string>();
+        let examined = 0;
+        for (const did of dids) {
+            await this.withDIDsAndGraph([did], async () => {
+                await this.assertExpirationEpoch(epoch);
+                try {
+                    const history = await this.db.getEvents(did);
+                    const doc = await this.auditHistory(did, history);
+                    if (doc.didResolutionMetadata?.error) throw new IncompleteDatabaseAuditError(did, 'history not found');
+                    verified.add(this.didKey(did));
+                } catch (error) {
+                    if (error instanceof InvalidDatabaseSignatureError && this.didKey(error.did) === this.didKey(did)) {
+                        await this.removeDIDUnlocked(did);
+                        invalid.add(this.didKey(did));
+                    } else {
+                        throw error instanceof IncompleteDatabaseAuditError ? error
+                            : new IncompleteDatabaseAuditError(did, 'verification dependency failed', error);
+                    }
                 }
-
-                const validUntil = doc.mdip?.validUntil;
-                if (!validUntil) {
-                    return { doc, invalid: false };
-                }
-
-                const expiresAt = new Date(validUntil).getTime();
-                return isNaN(expiresAt)
-                    ? { doc, invalid: false }
-                    : { doc, expiresAt, invalid: false };
-            }
-            catch (error) {
-                const retryable = typeof error === 'object'
-                    && error !== null
-                    && retryableResolutionErrors.has(error);
-                return { invalid: !retryable, retryable };
-            }
+            });
+            if (++examined % LIFECYCLE_PAGE_SIZE === 0) await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        // Audit signatures before expiry repair removes controller keys needed by those histories.
+        const expired = new Set<string>();
+        let continuation: ExpirationContinuation | undefined = {
+            epoch, cutoff, dueComplete: false, jobsComplete: false, next: 'job',
         };
-
-        const inspectDID = async (did: string, n: number): Promise<void> => {
-            inspectedDIDs.add(did);
-            const key = this.didKey(did);
-            const revision = this.mutationRevision;
-            try {
-                const { doc, expiresAt, invalid, retryable } = await resolveCurrent(did);
-                if (invalid || retryable || !doc) {
-                    throw new InvalidOperationError('DID resolution failed');
-                }
-
-                const controller = doc.didDocument?.controller;
-                if (controller) {
-                    const controllerKey = this.didKey(controller);
-                    const controlledDIDs = dependents.get(controllerKey) ?? [];
-                    controlledDIDs.push(did);
-                    dependents.set(controllerKey, controlledDIDs);
-                }
-
-                if (expiresAt !== undefined) {
-                    if (expiresAt < now) {
-                        if (chatty) {
-                            this.log.warn(`${n}/${total} ${did} expired`);
-                        }
-                        expiredDIDs.add(did);
-                        if (doc.mdip?.type === 'agent') {
-                            expiredAgents.add(did);
-                        }
-                    }
-                    else if (chatty) {
-                        const minutesLeft = Math.round((expiresAt - now) / 60 / 1000);
-                        this.log.debug(`expiring ${n}/${total} ${did} in ${minutesLeft} minutes`);
-                    }
-                    return;
-                }
-
-                if (chatty) {
-                    this.log.debug(`resolved ${n}/${total} ${did} OK`);
-                }
-                if (revision === this.mutationRevision && !this.activeMutations.has(key)) {
-                    this.verifiedDIDs[key] = true;
-                }
-            }
-            catch {
-                if (chatty) {
-                    this.log.warn(`${n}/${total} ${did} invalid`);
-                }
-                failedDIDs.add(did);
-            }
-        };
-
-        for (let n = 0; n < dids.length; n += 1) {
-            const did = dids[n];
-            if (!this.verifiedDIDs[this.didKey(did)]) {
-                await inspectDID(did, n + 1);
-            }
-        }
-
-        if (expiredAgents.size > 0 || failedDIDs.size > 0 || this.pendingExpiredControllers.size > 0) {
-            for (let n = 0; n < dids.length; n += 1) {
-                const did = dids[n];
-                if (!inspectedDIDs.has(did)) {
-                    await inspectDID(did, n + 1);
-                }
-            }
-        }
-
-        const removedExpiredDIDs = new Set<string>();
-        const removedInvalidDIDs = new Set<string>();
-        let dependencyDiscoveryFailed = false;
-
-        for (const did of failedDIDs) {
-            await this.withDidLock(did, async () => {
-                const current = await resolveCurrent(did);
-                if (current.retryable) {
-                    dependencyDiscoveryFailed = true;
-                    return;
-                }
-                if (current.invalid || !current.doc) {
-                    await this.removeDIDUnlocked(did);
-                    removedInvalidDIDs.add(did);
-                    return;
-                }
-
-                const controller = current.doc.didDocument?.controller;
-                if (controller) {
-                    const controllerKey = this.didKey(controller);
-                    const controlledDIDs = dependents.get(controllerKey) ?? [];
-                    controlledDIDs.push(did);
-                    dependents.set(controllerKey, controlledDIDs);
-                }
-
-                if (current.expiresAt !== undefined && current.expiresAt < Date.now()) {
-                    expiredDIDs.add(did);
-                    if (current.doc.mdip?.type === 'agent') {
-                        expiredAgents.add(did);
-                    }
-                }
+        for (let pages = 0; pages < 50; pages += 1) {
+            const page = await this.collectExpiredDIDsPage({ continuation }, LIFECYCLE_PAGE_SIZE, did => {
+                const key = this.didKey(did);
+                if (snapshot.has(key) && !invalid.has(key)) expired.add(key);
             });
+            continuation = page.continuation;
+            if (!continuation) break;
+            await new Promise<void>(resolve => setImmediate(resolve));
         }
-
-        const expiredControllers = new Map(this.pendingExpiredControllers);
-        for (const agentDID of expiredAgents) {
-            expiredControllers.set(this.didKey(agentDID), agentDID);
-        }
-
-        for (const [agentKey, agentDID] of expiredControllers) {
-            await this.withDidLock(agentDID, async () => {
-                const agent = await resolveCurrent(agentDID);
-                if (agent.retryable) {
-                    this.pendingExpiredControllers.set(agentKey, agentDID);
-                    return;
-                }
-                if (agent.notFound) {
-                    this.pendingExpiredControllers.set(agentKey, agentDID);
-                    if (snapshotKeys.has(agentKey)) {
-                        removedExpiredDIDs.add(agentDID);
-                    }
-                }
-                else if (agent.invalid) {
-                    this.pendingExpiredControllers.set(agentKey, agentDID);
-                    return;
-                }
-                else if (agent.doc?.mdip?.type !== 'agent'
-                    || agent.expiresAt === undefined
-                    || agent.expiresAt >= Date.now()) {
-                    this.pendingExpiredControllers.delete(agentKey);
-                    return;
-                }
-                if (dependencyDiscoveryFailed) {
-                    this.pendingExpiredControllers.set(agentKey, agentDID);
-                    return;
-                }
-
-                let revalidationFailed = false;
-                for (const assetDID of dependents.get(agentKey) ?? []) {
-                    await this.withDidLock(assetDID, async () => {
-                        const asset = await resolveCurrent(assetDID);
-                        const controller = asset.doc?.didDocument?.controller;
-                        if (asset.notFound) {
-                            removedExpiredDIDs.add(assetDID);
-                            return;
-                        }
-                        if (asset.invalid || asset.retryable) {
-                            revalidationFailed = true;
-                        }
-                        else if (asset.doc?.mdip?.type === 'asset'
-                            && controller
-                            && this.didKey(controller) === agentKey) {
-                            await this.removeDIDUnlocked(assetDID);
-                            removedExpiredDIDs.add(assetDID);
-                        }
-                    });
-                    if (revalidationFailed) {
-                        this.pendingExpiredControllers.set(agentKey, agentDID);
-                        return;
-                    }
-                }
-
-                if (!agent.notFound) {
-                    await this.removeDIDUnlocked(agentDID);
-                    removedExpiredDIDs.add(agentDID);
-                }
-                this.pendingExpiredControllers.delete(agentKey);
-            });
-        }
-
-        for (const did of expiredDIDs) {
-            if (expiredAgents.has(did) || removedExpiredDIDs.has(did) || removedInvalidDIDs.has(did)) {
-                continue;
+        await this.assertExpirationEpoch(epoch);
+        // A missing snapshot DID without a successful repair is not a verified retained record.
+        for (const did of dids) {
+            if (verified.has(this.didKey(did)) && !expired.has(this.didKey(did)) && !(await this.db.getEvents(did)).length) {
+                throw new IncompleteDatabaseAuditError(did, 'history removed concurrently');
             }
-
-            await this.withDidLock(did, async () => {
-                const current = await resolveCurrent(did);
-                if (current.retryable) {
-                    return;
-                }
-                if (current.notFound) {
-                    removedExpiredDIDs.add(did);
-                }
-                else if (current.invalid) {
-                    await this.removeDIDUnlocked(did);
-                    removedInvalidDIDs.add(did);
-                }
-                else if (current.expiresAt !== undefined && current.expiresAt < Date.now()) {
-                    await this.removeDIDUnlocked(did);
-                    removedExpiredDIDs.add(did);
-                }
-            });
         }
-
-        const invalidKeys = new Set([...removedInvalidDIDs].map(did => this.didKey(did)));
-        const expired = new Set([...removedExpiredDIDs]
-            .map(did => this.didKey(did))
-            .filter(key => !invalidKeys.has(key))).size;
-        const invalid = invalidKeys.size;
-        const verified = total - expired - invalid;
-
-        if (chatty) {
-            const durationMs = Date.now() - verifyStart;
-            this.log.debug({ durationMs }, 'verifyDb');
-        }
-
-        return { total, verified, expired, invalid };
+        await this.assertExpirationEpoch(epoch);
+        const result = { total: snapshot.size, verified: verified.size - expired.size, expired: expired.size, invalid: invalid.size };
+        if (options?.chatty ?? true) this.log.info(result, 'Database integrity audit complete');
+        return result;
     }
 
     async checkDIDs(options?: CheckDIDsOptions): Promise<CheckDIDsResult> {
@@ -530,21 +794,21 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
 
         const byType = { agents, assets, confirmed, unconfirmed, ephemeral, invalid };
-        const eventsQueue = this.eventsQueue;
+        const eventsQueue = Array.from(this.eventStates.values(), record => record.entry.event);
         return { total, byType, byRegistry, byVersion, eventsQueue };
     }
 
     getQueueStatus() {
-        let pending = 0;
-        for (const event of this.eventsQueue) {
-            if (this.deferredEvents.has(event)) pending += 1;
-        }
+        const staged = this.stagedEvents.length;
+        const pending = this.pendingEvents.length;
+        const total = this.eventStates.size;
+        const processing = total - staged - pending;
         return {
-            staged: this.eventsQueue.length - pending,
+            staged,
             pending,
-            processing: this.processingEventCount,
-            total: this.eventsQueue.length + this.processingEventCount,
-            active: this.isProcessingEvents || this.processingEventCount > 0,
+            processing,
+            total,
+            active: this.isProcessingEvents,
         };
     }
 
@@ -554,19 +818,48 @@ export default class Gatekeeper implements GatekeeperInterface {
 
     // For testing purposes
     async resetDb(): Promise<boolean> {
-        this.mutationRevision += 1;
-        this.verifiedDIDs = {};
-        await this.db.resetDb();
-        this.pendingExpiredControllers.clear();
-        this.clearEventsSeen();
-        this.eventsQueue = [];
-        this.deferredEvents = new WeakSet();
-        return true;
+        // Finish admitted work before reset and hold new requests behind it.
+        const reset = Promise.allSettled([this.eventQueueBarrier, ...this.eventQueueWork])
+            .then(() => this.withControllerGraphLock(async () => {
+                await this.db.resetDb();
+                this.historicalOperationCids.clear();
+                this.historicalOperationCidBytes = 0;
+                await this.db.initializeLifecycleIndex();
+                this.clearEventQueues();
+                return true;
+            }));
+        this.eventQueueBarrier = reset.then(() => {}, () => {});
+        return reset;
     }
 
     async generateCID(operation: unknown): Promise<string> {
         const canonical = this.cipher.canonicalizeJSON(operation);
         return generateCID(JSON.parse(canonical));
+    }
+
+    private async historicalOperationCID(operation: Operation): Promise<string> {
+        // Key by contents, never by an unverified stored opid or mutable object identity.
+        const contents = JSON.stringify(operation);
+        const cached = this.historicalOperationCids.get(contents);
+        if (cached !== undefined) {
+            this.historicalOperationCids.delete(contents);
+            this.historicalOperationCids.set(contents, cached);
+            return cached;
+        }
+
+        const cid = await this.generateCID(operation);
+        const bytes = 2 * (contents.length + cid.length);
+        if (bytes <= this.maxHistoryCidCacheBytes) {
+            while (this.historicalOperationCids.size >= this.maxHistoryCidCacheEntries
+                || this.historicalOperationCidBytes + bytes > this.maxHistoryCidCacheBytes) {
+                const [oldContents, oldCid] = this.historicalOperationCids.entries().next().value!;
+                this.historicalOperationCids.delete(oldContents);
+                this.historicalOperationCidBytes -= 2 * (oldContents.length + oldCid.length);
+            }
+            this.historicalOperationCids.set(contents, cid);
+            this.historicalOperationCidBytes += bytes;
+        }
+        return cid;
     }
 
     async generateDID(operation: Operation): Promise<string> {
@@ -577,13 +870,19 @@ export default class Gatekeeper implements GatekeeperInterface {
     }
 
     async verifyOperation(operation: Operation): Promise<boolean> {
+        return this.verifyOperationWithHistory(operation);
+    }
+
+    private async verifyOperationWithHistory(operation: Operation, events?: GatekeeperEvent[]): Promise<boolean> {
         if (operation.type === 'create') {
             const valid = await this.verifyCreateOperation(operation);
             return valid && !(await this.operationIntroducesControllerCycle(operation));
         }
 
         if (operation.type === 'update' || operation.type === 'delete') {
-            const doc = await this.resolveDID(operation.did);
+            const doc = events === undefined
+                ? await this.resolveDID(operation.did)
+                : await this.resolveHistory(operation.did, copyJSON(events));
             const valid = await this.verifyUpdateOperation(operation, doc);
             return valid && !(await this.operationIntroducesControllerCycle(operation));
         }
@@ -743,7 +1042,7 @@ export default class Gatekeeper implements GatekeeperInterface {
                 !doc.didDocument.verificationMethod ||
                 doc.didDocument.verificationMethod.length === 0 ||
                 !doc.didDocument.verificationMethod[0].publicKeyJwk) {
-                throw new InvalidOperationError('didDocument missing verificationMethod');
+                throw this.dependencyError('didDocument missing verificationMethod', controllerDid);
             }
             // TBD select the right key here, not just the first one
             const publicJwk = doc.didDocument.verificationMethod[0].publicKeyJwk;
@@ -803,7 +1102,7 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
 
         if (!doc?.didDocument) {
-            throw new InvalidOperationError('doc.didDocument');
+            throw this.dependencyError('doc.didDocument', did ?? operation.did, visited);
         }
 
         if (doc.didDocumentMetadata?.deactivated) {
@@ -834,7 +1133,7 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
 
         if (!doc.didDocument.verificationMethod) {
-            throw new InvalidOperationError('doc.didDocument.verificationMethod');
+            throw this.dependencyError('doc.didDocument.verificationMethod', currentDid, visited);
         }
 
         const signature = operation.signature!;
@@ -848,7 +1147,7 @@ export default class Gatekeeper implements GatekeeperInterface {
 
         if (doc.didDocument.verificationMethod.length === 0 ||
             !doc.didDocument.verificationMethod[0].publicKeyJwk) {
-            throw new InvalidOperationError('didDocument missing verificationMethod');
+            throw this.dependencyError('didDocument missing verificationMethod', currentDid, visited);
         }
 
         // TBD get the right signature, not just the first one
@@ -890,7 +1189,7 @@ export default class Gatekeeper implements GatekeeperInterface {
 
     async verifyUpdateOperation(operation: Operation, doc: MdipDocument): Promise<boolean> {
         if (!doc?.didDocument || doc.didResolutionMetadata?.error) {
-            throw new InvalidOperationError('doc.didDocument');
+            throw this.dependencyError('doc.didDocument', operation.did);
         }
 
         if (!this.verifyUpdateOperationStructure(operation, doc)) {
@@ -935,21 +1234,23 @@ export default class Gatekeeper implements GatekeeperInterface {
     }
 
     async createDID(operation: Operation): Promise<string> {
-        const valid = await this.verifyCreateOperation(operation);
-        if (!valid) {
-            throw new InvalidOperationError('signature')
-        }
-
-        const registry = operation.mdip!.registry;
-
-        // Reject operations with unsupported registries
-        if (!registry || !this.supportedRegistries.includes(registry)) {
-            throw new InvalidOperationError(`registry ${registry} not supported`);
-        }
-
+        if (!operation) throw new InvalidOperationError('missing');
+        if (this.operationExceedsMaxBytes(operation)) throw new InvalidOperationError('size');
+        operation = copyJSON(operation);
         const did = await this.generateDID(operation);
 
         return this.withDidLock(did, () => this.withControllerGraphLock(async () => {
+            const valid = await this.verifyCreateOperation(operation);
+            if (!valid) {
+                throw new InvalidOperationError('signature')
+            }
+
+            const registry = operation.mdip!.registry;
+
+            // Reject operations with unsupported registries
+            if (!registry || !this.supportedRegistries.includes(registry)) {
+                throw new InvalidOperationError(`registry ${registry} not supported`);
+            }
             const ops = await this.exportDID(did);
 
             // Check to see if we already have this DID in the db
@@ -986,9 +1287,17 @@ export default class Gatekeeper implements GatekeeperInterface {
         options?: ResolveDIDOptions
     ): Promise<MdipDocument> {
         const events = did && isValidDID(did)
-            ? await this.readForResolution(() => this.db.getEvents(did))
+            ? await this.db.getEvents(did)
             : [];
 
+        return this.resolveHistory(did, events, options);
+    }
+
+    private async resolveHistory(
+        did: string | undefined,
+        events: GatekeeperEvent[],
+        options?: ResolveDIDOptions,
+    ): Promise<MdipDocument> {
         return resolveDIDFromEvents({
             did,
             events,
@@ -996,7 +1305,7 @@ export default class Gatekeeper implements GatekeeperInterface {
             didPrefix: this.didPrefix,
             generateCID: (operation) => this.generateCID(operation),
             generateDID: (operation) => this.generateDID(operation),
-            getBlock: (registry, block) => this.readForResolution(() => this.db.getBlock(registry, block)),
+            getBlock: (registry, block) => this.db.getBlock(registry, block),
             verifyCreateOperation: (operation) => this.verifyCreateOperation(operation),
             verifyUpdateOperation: (operation, doc) => this.verifyUpdateOperation(operation, doc),
         });
@@ -1131,13 +1440,14 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
 
         for (const did of dids) {
-            await this.withDidLock(did, () => this.removeDIDUnlocked(did));
+            await this.withDIDsAndGraph([did], () => this.removeDIDUnlocked(did));
         }
 
         return true;
     }
 
     async importEvent(event: GatekeeperEvent): Promise<ImportStatus> {
+        this.deferredDependencies.delete(event);
         try {
             if (!event.did) {
                 if (event.operation.did) {
@@ -1166,7 +1476,7 @@ export default class Gatekeeper implements GatekeeperInterface {
 
                 for (let i = 0; i < currentEvents.length; i++) {
                     const e = currentEvents[i];
-                    const operationCid = await this.generateCID(e.operation);
+                    const operationCid = await this.historicalOperationCID(e.operation);
 
                     if (!e.opid) {
                         e.opid = operationCid;
@@ -1184,7 +1494,7 @@ export default class Gatekeeper implements GatekeeperInterface {
                         ? await this.verifyCreateOperation(event.operation)
                         : await this.verifyUpdateOperation(
                             event.operation,
-                            await this.resolveDID(lockedDid, { versionSequence: opMatchIndex })
+                            await this.resolveHistory(lockedDid, copyJSON(currentEvents), { versionSequence: opMatchIndex })
                         );
 
                     if (!valid || !(await this.didMatchesOperation(lockedDid, event.operation))) {
@@ -1213,7 +1523,7 @@ export default class Gatekeeper implements GatekeeperInterface {
 
                     return ImportStatus.MERGED;
                 } else {
-                    const ok = await this.verifyOperation(event.operation);
+                    const ok = await this.verifyOperationWithHistory(event.operation, currentEvents);
 
                     if (!ok || !(await this.didMatchesOperation(lockedDid, event.operation))) {
                         return ImportStatus.REJECTED;
@@ -1233,6 +1543,7 @@ export default class Gatekeeper implements GatekeeperInterface {
                     const idMatch = currentEvents.find(item => item.opid === event.operation.previd);
 
                     if (!idMatch) {
+                        this.deferredDependencies.set(event, [this.didKey(lockedDid)]);
                         return ImportStatus.DEFERRED;
                     }
 
@@ -1266,80 +1577,21 @@ export default class Gatekeeper implements GatekeeperInterface {
         } catch (error: any) {
             if (error.type === 'Invalid operation') {
                 // Could be an event with a controller DID that hasn't been imported yet
+                this.deferredDependencies.set(event, resolutionDependencies.get(error) ?? ['*']);
                 return ImportStatus.DEFERRED;
             }
             throw error;
         }
     }
 
-    async importEvents(): Promise<ImportEventsResult> {
-        const passQueue = this.eventsQueue;
-        const passEvents = new Set(passQueue);
-        const total = passQueue.length;
-        let remaining = total;
-        this.processingEventCount += total;
-        let i = 0;
-        let added = 0;
-        let merged = 0;
-        let rejected = 0;
-        const acceptedHashes: string[] = [];
-        const acceptedEvents: GatekeeperEvent[] = [];
-        const rejectedOperations: Operation[] = [];
-
-        this.eventsQueue = [];
-
-        try {
-            for (const event of passQueue) {
-                i += 1;
-
-                const status = await this.importEvent(event);
-
-                if (status !== ImportStatus.DEFERRED) this.deferredEvents.delete(event);
-
-                if (status === ImportStatus.ADDED) {
-                    added += 1;
-                    if (event.operation.signature?.hash) {
-                        acceptedHashes.push(event.operation.signature.hash.toLowerCase());
-                    }
-                    acceptedEvents.push(event);
-                    this.log.debug(`import ${i}/${total}: added event for ${event.did}`);
-                }
-                else if (status === ImportStatus.MERGED) {
-                    merged += 1;
-                    if (event.operation.signature?.hash) {
-                        acceptedHashes.push(event.operation.signature.hash.toLowerCase());
-                    }
-                    acceptedEvents.push(event);
-                    this.log.debug(`import ${i}/${total}: merged event for ${event.did}`);
-                }
-                else if (status === ImportStatus.REJECTED) {
-                    rejected += 1;
-                    rejectedOperations.push(event.operation);
-                    delete this.eventsSeen[`${event.registry}/${event.operation.signature?.hash}`];
-                    this.log.debug(`import ${i}/${total}: rejected event for ${event.did}`);
-                }
-                else if (status === ImportStatus.DEFERRED) {
-                    this.deferredEvents.add(event);
-                    this.eventsQueue.push(event);
-                    this.log.debug(`import ${i}/${total}: deferred event for ${event.did}`);
-                }
-                remaining -= 1;
-                this.processingEventCount -= 1;
-            }
-        }
-        catch (error) {
-            const concurrentlyQueued = this.eventsQueue.filter(event => !passEvents.has(event));
-            this.eventsQueue = [...passQueue, ...concurrentlyQueued];
-            throw error;
-        }
-        finally {
-            this.processingEventCount -= remaining;
-        }
-
-        return { added, merged, rejected, acceptedHashes, acceptedEvents, rejectedOperations };
+    async processEvents(expectedIndexEpoch?: string): Promise<ProcessEventsResult> {
+        return this.withEventQueueWork(async () => {
+            await this.assertIndexEpoch(expectedIndexEpoch);
+            return this.processQueuedEvents();
+        });
     }
 
-    async processEvents(): Promise<ProcessEventsResult> {
+    private async processQueuedEvents(): Promise<ProcessEventsResult> {
         if (this.isProcessingEvents) {
             return { busy: true };
         }
@@ -1347,74 +1599,312 @@ export default class Gatekeeper implements GatekeeperInterface {
         let added = 0;
         let merged = 0;
         let rejected = 0;
-        let done = false;
+        let capacityDeferred = 0;
         const acceptedHashes = new Set<string>();
         const acceptedEventsByHash = new Map<string, GatekeeperEvent>();
         const rejectedOperations: Operation[] = [];
-        const attemptedEvents: GatekeeperEvent[] = [];
-        const attemptedEventSet = new Set<GatekeeperEvent>();
+        const rejectedEvents: GatekeeperEvent[] = [];
+        const capacityDeferredHashes = new Set<string>();
+        const newlyDeferred = new Map<string, {
+            entry: QueuedGatekeeperEvent;
+            hash: string;
+        }>();
+        const terminalEntries: Array<{
+            entry: QueuedGatekeeperEvent;
+            lane: 'staged' | 'pending';
+        }> = [];
+        let processingEntry: QueuedGatekeeperEvent | undefined;
+        let snapshot: {
+            stagedEvents: QueuedGatekeeperEvent[];
+            pendingEvents: QueuedGatekeeperEvent[];
+            eventStates: Map<string, EventQueueRecord>;
+            transientEventCount: number;
+            transientEventBytes: number;
+            pendingEventCount: number;
+            pendingEventBytes: number;
+            pendingPassRemaining: number;
+            pendingPassProgress: boolean;
+            preferStagedEvents: boolean;
+            pendingRetryStates: Map<string, PendingEventRetry>;
+        } | undefined;
 
         try {
             this.isProcessingEvents = true;
 
-            while (!done) {
-                for (const event of this.eventsQueue) {
-                    if (!attemptedEventSet.has(event)) {
-                        attemptedEventSet.add(event);
-                        attemptedEvents.push(event);
-                    }
-                }
-                const response = await this.importEvents();
+            snapshot = {
+                stagedEvents: [...this.stagedEvents],
+                pendingEvents: [...this.pendingEvents],
+                eventStates: new Map(Array.from(this.eventStates, ([key, record]) => [
+                    key,
+                    { entry: record.entry, state: record.state },
+                ])),
+                transientEventCount: this.transientEventCount,
+                transientEventBytes: this.transientEventBytes,
+                pendingEventCount: this.pendingEventCount,
+                pendingEventBytes: this.pendingEventBytes,
+                pendingPassRemaining: this.pendingPassRemaining,
+                pendingPassProgress: this.pendingPassProgress,
+                preferStagedEvents: this.preferStagedEvents,
+                pendingRetryStates: new Map(Array.from(this.pendingRetryStates, ([key, retry]) => [
+                    key, { ...retry },
+                ])),
+            };
 
-                added += response.added;
-                merged += response.merged;
-                rejected += response.rejected;
-                for (const hash of response.acceptedHashes) {
-                    acceptedHashes.add(hash);
-                }
-                for (const event of response.acceptedEvents) {
-                    const hash = event.operation.signature?.hash?.toLowerCase();
-                    if (hash && !acceptedEventsByHash.has(hash)) {
-                        acceptedEventsByHash.set(hash, event);
-                    }
-                }
-                rejectedOperations.push(...(response.rejectedOperations ?? []));
-
-                done = (response.added === 0 && response.merged === 0);
+            let stagedRemaining = this.stagedEvents.length;
+            if (this.pendingPassRemaining === 0 && this.pendingEvents.length > 0) {
+                this.pendingPassRemaining = this.pendingEvents.length;
+                this.pendingPassProgress = false;
             }
+
+            let attempted = 0;
+            let attemptedBytes = 0;
+            let preferStaged = this.preferStagedEvents;
+
+            while (attempted < this.maxEventPageCount) {
+                if (this.pendingPassRemaining === 0 && this.pendingPassProgress) {
+                    if (this.pendingEvents.length > 0) {
+                        this.pendingPassRemaining = this.pendingEvents.length;
+                    }
+                    this.pendingPassProgress = false;
+                }
+                const stagedAvailable = stagedRemaining > 0 && this.stagedEvents.length > 0;
+                const pendingAvailable = this.pendingPassRemaining > 0 && this.pendingEvents.length > 0;
+                if (!stagedAvailable && !pendingAvailable) {
+                    break;
+                }
+
+                const laneOrder = preferStaged
+                    ? ['staged', 'pending'] as const
+                    : ['pending', 'staged'] as const;
+                let lane: 'staged' | 'pending' | undefined;
+                for (const candidateLane of laneOrder) {
+                    const entry = candidateLane === 'staged'
+                        ? (stagedAvailable ? this.stagedEvents[0] : undefined)
+                        : (pendingAvailable ? this.pendingEvents[0] : undefined);
+                    if (entry && attemptedBytes + entry.bytes <= this.maxEventPageBytes) {
+                        lane = candidateLane;
+                        break;
+                    }
+                }
+                if (!lane) {
+                    break;
+                }
+
+                const entry = lane === 'staged'
+                    ? this.stagedEvents.shift()!
+                    : this.pendingEvents.shift()!;
+                if (lane === 'staged') {
+                    stagedRemaining -= 1;
+                }
+                else {
+                    this.pendingPassRemaining -= 1;
+                }
+                preferStaged = lane !== 'staged';
+
+                processingEntry = entry;
+                const record = this.eventStates.get(entry.key);
+                if (!record) {
+                    throw new Error(`missing queued event state for ${entry.key}`);
+                }
+                if (lane === 'pending' && this.pendingRetryStates.get(entry.key)?.ready === false) {
+                    this.pendingEvents.push(entry);
+                    processingEntry = undefined;
+                    continue;
+                }
+                record.state = 'processing';
+                attempted += 1;
+                attemptedBytes += entry.bytes;
+
+                const attemptRevision = this.mutationRevision;
+                const status = await this.importEvent(entry.event);
+                processingEntry = undefined;
+                if (status === ImportStatus.ADDED || status === ImportStatus.MERGED) {
+                    terminalEntries.push({
+                        entry,
+                        lane: newlyDeferred.has(entry.key) ? 'staged' : lane,
+                    });
+                    newlyDeferred.delete(entry.key);
+                    const hash = entry.event.operation.signature?.hash?.toLowerCase();
+                    if (hash) {
+                        acceptedHashes.add(hash);
+                        if (!acceptedEventsByHash.has(hash)) {
+                            acceptedEventsByHash.set(hash, entry.event);
+                        }
+                    }
+                    if (status === ImportStatus.ADDED) {
+                        added += 1;
+                    }
+                    else {
+                        merged += 1;
+                    }
+                    this.log.debug(`import ${attempted}: ${status} event for ${entry.event.did}`);
+                }
+                else if (status === ImportStatus.REJECTED) {
+                    terminalEntries.push({
+                        entry,
+                        lane: newlyDeferred.has(entry.key) ? 'staged' : lane,
+                    });
+                    newlyDeferred.delete(entry.key);
+                    rejected += 1;
+                    rejectedOperations.push(entry.event.operation);
+                    rejectedEvents.push(entry.event);
+                    this.log.debug(`import ${attempted}: rejected event for ${entry.event.did}`);
+                }
+                else if (lane === 'staged') {
+                    const verifiedHash = this.getVerifiedOperationHash(entry.event.operation);
+                    if (!verifiedHash) {
+                        terminalEntries.push({ entry, lane });
+                        rejected += 1;
+                        rejectedOperations.push(entry.event.operation);
+                        rejectedEvents.push(entry.event);
+                        continue;
+                    }
+                    newlyDeferred.set(entry.key, {
+                        entry,
+                        hash: verifiedHash.toLowerCase(),
+                    });
+                    this.setPendingRetry(entry.key, this.deferredDependencies.get(entry.event) ?? ['*'],
+                        this.mutationRevision !== attemptRevision);
+                    record.state = 'pending';
+                    this.pendingEvents.push(entry);
+                }
+                else {
+                    this.setPendingRetry(entry.key, this.deferredDependencies.get(entry.event) ?? ['*'],
+                        this.mutationRevision !== attemptRevision);
+                    record.state = 'pending';
+                    this.pendingEvents.push(entry);
+                    this.log.debug(`import ${attempted}: deferred event for ${entry.event.did}`);
+                }
+            }
+
+            // Keep states and admission capacity reserved until every awaited page attempt succeeds.
+            for (const { entry, lane } of terminalEntries) {
+                if (lane === 'staged') {
+                    this.transientEventCount -= 1;
+                    this.transientEventBytes -= entry.bytes;
+                }
+                else {
+                    this.pendingEventCount -= 1;
+                    this.pendingEventBytes -= entry.bytes;
+                }
+                this.eventStates.delete(entry.key);
+                this.clearPendingRetry(entry.key);
+            }
+
+            let unattemptedDeferredAdmitted = false;
+            const capacityDeferredEntries = new Set<QueuedGatekeeperEvent>();
+            for (const { entry, hash } of newlyDeferred.values()) {
+                const pendingFits = this.pendingEventCount < this.maxPendingEventCount
+                    && this.pendingEventBytes + entry.bytes <= this.maxPendingEventBytes;
+                this.transientEventCount -= 1;
+                this.transientEventBytes -= entry.bytes;
+                if (pendingFits) {
+                    const record = this.eventStates.get(entry.key)!;
+                    record.state = 'pending';
+                    this.pendingEventCount += 1;
+                    this.pendingEventBytes += entry.bytes;
+                    unattemptedDeferredAdmitted ||= this.pendingRetryStates.get(entry.key)!.ready;
+                }
+                else {
+                    capacityDeferredEntries.add(entry);
+                    this.eventStates.delete(entry.key);
+                    this.clearPendingRetry(entry.key);
+                    capacityDeferred += 1;
+                    capacityDeferredHashes.add(hash);
+                }
+            }
+            if (capacityDeferredEntries.size > 0) {
+                const unattempted = new Set(this.pendingEvents.slice(0, this.pendingPassRemaining));
+                for (const entry of capacityDeferredEntries) {
+                    if (unattempted.has(entry)) {
+                        this.pendingPassRemaining -= 1;
+                    }
+                }
+                this.pendingEvents = this.pendingEvents.filter(
+                    entry => !capacityDeferredEntries.has(entry)
+                );
+            }
+
+            let hasMore = this.stagedEvents.length > 0 || this.pendingPassRemaining > 0;
+            if (this.pendingPassRemaining === 0) {
+                if ((this.pendingPassProgress || unattemptedDeferredAdmitted)
+                    && this.pendingEvents.length > 0) {
+                    this.pendingPassRemaining = this.pendingEvents.length;
+                    hasMore = true;
+                }
+                this.pendingPassProgress = false;
+            }
+            this.preferStagedEvents = !snapshot.preferStagedEvents;
+
+            const pending = this.pendingEventCount;
+            const response = {
+                added,
+                merged,
+                rejected,
+                pending,
+                acceptedHashes: Array.from(acceptedHashes),
+                acceptedEvents: Array.from(acceptedEventsByHash.values()),
+                ...(rejectedOperations.length > 0 && { rejectedOperations, rejectedEvents }),
+                hasMore,
+                capacityDeferred,
+                capacityDeferredHashes: Array.from(capacityDeferredHashes),
+            };
+
+            const {
+                acceptedEvents, rejectedOperations: rejectedOperationList, rejectedEvents: rejectedEventList,
+                ...logResponseBase
+            } = response;
+            const logResponse = {
+                ...logResponseBase,
+                acceptedEventsCount: acceptedEvents.length,
+                rejectedOperationsCount: rejectedOperationList?.length ?? 0,
+                rejectedEventsCount: rejectedEventList?.length ?? 0,
+            };
+            this.log.debug(`processEvents: ${JSON.stringify(logResponse)}`);
+
+            return response;
         }
         catch (error) {
-            if (attemptedEvents.length > 0) {
-                const concurrentlyQueued = this.eventsQueue.filter(event => !attemptedEventSet.has(event));
-                this.eventsQueue = [...attemptedEvents, ...concurrentlyQueued];
+            if (snapshot) {
+                const concurrentEntries = this.stagedEvents.filter(entry => !snapshot!.eventStates.has(entry.key));
+                this.stagedEvents = [...snapshot.stagedEvents, ...concurrentEntries];
+                this.pendingEvents = [...snapshot.pendingEvents];
+                this.eventStates.clear();
+                for (const [key, record] of snapshot.eventStates) {
+                    this.eventStates.set(key, { entry: record.entry, state: record.state });
+                }
+                for (const entry of concurrentEntries) {
+                    this.eventStates.set(entry.key, { entry, state: 'staged' });
+                }
+                this.transientEventCount = snapshot.transientEventCount + concurrentEntries.length;
+                this.transientEventBytes = snapshot.transientEventBytes
+                    + concurrentEntries.reduce((total, entry) => total + entry.bytes, 0);
+                this.pendingEventCount = snapshot.pendingEventCount;
+                this.pendingEventBytes = snapshot.pendingEventBytes;
+                this.pendingPassRemaining = snapshot.pendingPassRemaining;
+                this.pendingPassProgress = snapshot.pendingPassProgress;
+                this.preferStagedEvents = snapshot.preferStagedEvents;
+                this.pendingRetryStates.clear();
+                this.pendingDependents.clear();
+                // A failed page may have persisted dependencies before rollback.
+                for (const [key, retry] of snapshot.pendingRetryStates) {
+                    this.setPendingRetry(key, retry.dependencies, true);
+                }
             }
-            this.log.error({ error }, 'processEvents error');
+            this.log.error({
+                error,
+                eventKey: processingEntry?.key,
+                did: processingEntry?.event.did,
+                operationType: processingEntry?.event.operation.type,
+                previd: processingEntry?.event.operation.previd,
+                staged: this.transientEventCount,
+                pending: this.pendingEventCount,
+            }, 'processEvents error');
             throw error;
         }
         finally {
             this.isProcessingEvents = false;
         }
-
-        const pending = this.eventsQueue.length;
-        const response = {
-            added,
-            merged,
-            rejected,
-            pending,
-            acceptedHashes: Array.from(acceptedHashes),
-            acceptedEvents: Array.from(acceptedEventsByHash.values()),
-            ...(rejectedOperations.length > 0 && { rejectedOperations }),
-        };
-
-        const { acceptedEvents, rejectedOperations: rejectedOperationList, ...logResponseBase } = response;
-        const logResponse = {
-            ...logResponseBase,
-            acceptedEventsCount: acceptedEvents.length,
-            rejectedOperationsCount: rejectedOperationList?.length ?? 0,
-        };
-        this.log.debug(`processEvents: ${JSON.stringify(logResponse)}`);
-
-        return response;
     }
 
     async verifyEvent(event: GatekeeperEvent): Promise<boolean> {
@@ -1504,28 +1994,104 @@ export default class Gatekeeper implements GatekeeperInterface {
         return !event.did || this.didMatchesOperation(event.did, event.operation);
     }
 
-    async importBatch(batch: GatekeeperEvent[]): Promise<ImportBatchResult> {
+    async importBatch(batch: GatekeeperEvent[], expectedIndexEpoch?: string): Promise<ImportBatchResult> {
+        return this.withEventQueueWork(async () => {
+            await this.assertIndexEpoch(expectedIndexEpoch);
+            return this.admitBatch(batch);
+        });
+    }
+
+    private async admitBatch(batch: GatekeeperEvent[]): Promise<ImportBatchResult> {
         if (!batch || !Array.isArray(batch) || batch.length < 1) {
             throw new InvalidParameterError('batch');
         }
 
         let queued = 0;
         let processed = 0;
+        let capacityDeferred = 0;
         const rejectedIndices: number[] = [];
+        const processedIndices: number[] = [];
+        const capacityDeferredIndices: number[] = [];
 
         for (let i = 0; i < batch.length; i++) {
             const event = batch[i];
+            let serialized: string | undefined;
+            try {
+                serialized = JSON.stringify(event);
+            }
+            catch {
+                rejectedIndices.push(i);
+                continue;
+            }
+            if (serialized === undefined
+                || Buffer.byteLength(serialized, 'utf8') > this.maxEventPageBytes) {
+                rejectedIndices.push(i);
+                continue;
+            }
+
             const ok = await this.verifyEvent(event);
 
             if (ok) {
-                const eventKey = `${event.registry}/${event.operation.signature?.hash}`;
-                if (!this.eventsSeen[eventKey]) {
-                    this.eventsSeen[eventKey] = true;
-                    this.eventsQueue.push(event);
+                let operationCid: string;
+                try {
+                    operationCid = await this.generateCID(event.operation);
+                }
+                catch {
+                    rejectedIndices.push(i);
+                    continue;
+                }
+                if (event.opid !== undefined && event.opid !== operationCid) {
+                    rejectedIndices.push(i);
+                    continue;
+                }
+                const eventKey = `${event.registry}/${operationCid}`;
+                if (this.eventStates.has(eventKey)) {
+                    processed += 1;
+                    processedIndices.push(i);
+                    continue;
+                }
+
+                try {
+                    // importEvent adds these fields, so admission must account for the retained shape.
+                    const did = event.did || event.operation.did || await this.generateDID(event.operation);
+                    const normalizedEvent = {
+                        ...event,
+                        ...(did ? { did } : {}),
+                        ...(event.opid === undefined ? { opid: operationCid } : {}),
+                    };
+                    serialized = JSON.stringify(normalizedEvent);
+                }
+                catch {
+                    rejectedIndices.push(i);
+                    continue;
+                }
+                if (serialized === undefined
+                    || Buffer.byteLength(serialized, 'utf8') > this.maxEventPageBytes) {
+                    rejectedIndices.push(i);
+                    continue;
+                }
+
+                // DID normalization may yield, so another import can reserve this key first.
+                if (this.eventStates.has(eventKey)) {
+                    processed += 1;
+                    processedIndices.push(i);
+                    continue;
+                }
+
+                const bytes = Buffer.byteLength(serialized, 'utf8');
+                const fits = this.transientEventCount < this.maxEventPageCount
+                    && this.transientEventBytes + bytes <= this.maxTransientEventBytes;
+                if (fits) {
+                    const entry = { event, key: eventKey, bytes };
+                    this.eventStates.set(eventKey, { entry, state: 'staged' });
+                    this.stagedEvents.push(entry);
+                    this.transientEventCount += 1;
+                    this.transientEventBytes += bytes;
                     queued += 1;
                 }
                 else {
-                    processed += 1;
+                    capacityDeferred += 1;
+                    capacityDeferredIndices.push(i);
                 }
             }
             else {
@@ -1537,8 +2103,11 @@ export default class Gatekeeper implements GatekeeperInterface {
             queued,
             processed,
             rejected: rejectedIndices.length,
-            total: this.eventsQueue.length,
+            total: this.eventStates.size,
             rejectedIndices,
+            capacityDeferred,
+            capacityDeferredIndices,
+            processedIndices,
         };
     }
 
@@ -1569,7 +2138,14 @@ export default class Gatekeeper implements GatekeeperInterface {
         return this.db.getQueue(registry);
     }
 
-    async clearQueue(registry: string, events: Operation[] | string[]): Promise<boolean> {
+    async clearQueue(registry: string, events: Operation[] | string[], expectedIndexEpoch?: string): Promise<boolean> {
+        return this.withEventQueueWork(async () => {
+            await this.assertIndexEpoch(expectedIndexEpoch);
+            return this.clearRegistryQueue(registry, events);
+        });
+    }
+
+    private async clearRegistryQueue(registry: string, events: Operation[] | string[]): Promise<boolean> {
         if (!ValidRegistries.includes(registry)) {
             throw new InvalidParameterError(`registry=${registry}`);
         }

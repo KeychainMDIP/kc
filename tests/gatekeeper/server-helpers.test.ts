@@ -42,6 +42,58 @@ function createResponse(statusCode: number, contentLength?: number | string): Ev
 }
 
 describe('gatekeeper server helpers', () => {
+    const expirationPass = {
+        epoch: 'test-epoch', cutoff: 1000, dueComplete: false, jobsComplete: false,
+    };
+
+    it('drains expiration pages and retains their bounded work totals', async () => {
+        const collectExpiredDIDs = jest.fn<() => Promise<import('@mdip/gatekeeper/types').CollectExpiredDIDsResult>>()
+            .mockResolvedValueOnce({ examined: 100, expired: 90, deferred: 10, hasMore: true, continuation: expirationPass })
+            .mockResolvedValueOnce({ examined: 3, expired: 2, deferred: 1, hasMore: false });
+        await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false)).resolves.toEqual({
+            examined: 103, expired: 92, deferred: 11, hasMore: false, continuation: undefined,
+        });
+        expect(collectExpiredDIDs).toHaveBeenNthCalledWith(2, { limit: 100, continuation: expirationPass });
+    });
+
+    it('bounds a scheduled expiration run and resumes its saved continuation', async () => {
+        const collectExpiredDIDs = jest.fn<() => Promise<import('@mdip/gatekeeper/types').CollectExpiredDIDsResult>>()
+            .mockResolvedValue({ examined: 100, expired: 1, deferred: 0, hasMore: true, continuation: expirationPass });
+        const result = await helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false, expirationPass);
+        expect(collectExpiredDIDs).toHaveBeenCalledTimes(50);
+        expect(result).toEqual({ examined: 5000, expired: 50, deferred: 0, hasMore: true, continuation: expirationPass });
+    });
+
+    it('stops expiration collection between pages during shutdown', async () => {
+        let stopping = false;
+        const collectExpiredDIDs = jest.fn(async () => {
+            stopping = true;
+            return { examined: 1, expired: 1, deferred: 0, hasMore: true, continuation: expirationPass };
+        });
+        await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => stopping)).resolves.toMatchObject({
+            examined: 1, expired: 1, hasMore: true, continuation: expirationPass,
+        });
+        expect(collectExpiredDIDs).toHaveBeenCalledTimes(1);
+        await helpers.runExpirationCleanup({ collectExpiredDIDs }, () => true, expirationPass);
+        expect(collectExpiredDIDs).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves the error cause and already completed expiration work', async () => {
+        const failure = new Error('database unavailable');
+        const collectExpiredDIDs = jest.fn<() => Promise<import('@mdip/gatekeeper/types').CollectExpiredDIDsResult>>()
+            .mockResolvedValueOnce({ examined: 1, expired: 1, deferred: 0, hasMore: true, continuation: expirationPass })
+            .mockRejectedValueOnce(failure);
+        await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false)).rejects.toMatchObject({
+            cause: failure, progress: { examined: 1, expired: 1, hasMore: true, continuation: expirationPass },
+        });
+    });
+
+    it('rejects a non-progressing collector response instead of looping', async () => {
+        const collectExpiredDIDs = jest.fn(async () => ({ examined: 0, expired: 0, deferred: 1, hasMore: true }));
+        await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false)).rejects.toThrow('Expiration cleanup failed');
+        expect(collectExpiredDIDs).toHaveBeenCalledTimes(1);
+    });
+
     it('logs successful, client error, and server error requests', () => {
         const req = { method: 'GET', originalUrl: '/ready' };
         const next = jest.fn();
@@ -313,9 +365,10 @@ describe('gatekeeper server helpers', () => {
         expect(db.exportIndexChanges).not.toHaveBeenCalled();
 
         db.isReady.mockResolvedValue(true);
-        await expect(helpers.exportIndexWithReadiness(db, { mode: 'changes', cursor: '0' }))
+        const request = { mode: 'changes' as const, cursor: '0', includeOperations: true, includeDIDHistories: false };
+        await expect(helpers.exportIndexWithReadiness(db, request))
             .resolves.toStrictEqual(response);
-        expect(db.exportIndexChanges).toHaveBeenCalledWith({ mode: 'changes', cursor: '0' });
+        expect(db.exportIndexChanges).toHaveBeenCalledWith(request);
     });
 
     it('converts export-time database connectivity errors to unavailable errors', async () => {
@@ -340,6 +393,23 @@ describe('gatekeeper server helpers', () => {
 
         await expect(helpers.exportIndexWithReadiness(db, { mode: 'changes' }))
             .rejects.toBe(applicationError);
+    });
+
+    it('routes ready snapshot requests to the snapshot exporter', async () => {
+        const response: IndexExportResponse = {
+            mode: 'snapshot', indexEpoch: 'epoch-test', cursor: null,
+            checkpointCursor: '5', hasMore: false, dids: [], blocks: [],
+        };
+        const db = {
+            isReady: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+            exportIndexSnapshot: jest.fn<GatekeeperDb['exportIndexSnapshot']>().mockResolvedValue(response),
+            exportIndexChanges: jest.fn<GatekeeperDb['exportIndexChanges']>(),
+        };
+        const request = { mode: 'snapshot' as const, limit: 10 };
+
+        await expect(helpers.exportIndexWithReadiness(db, request)).resolves.toBe(response);
+        expect(db.exportIndexSnapshot).toHaveBeenCalledWith(request);
+        expect(db.exportIndexChanges).not.toHaveBeenCalled();
     });
 
     it('parses optional strings and positive integers', () => {
@@ -391,6 +461,7 @@ describe('gatekeeper server helpers', () => {
             cursor: null,
             limit: 2,
             includeOperations: true,
+            includeDIDHistories: undefined,
         });
         expect(() => helpers.parseIndexExportRequest(null)).toThrow('request body must be an object');
         expect(() => helpers.parseIndexExportRequest([])).toThrow('request body must be an object');
@@ -404,16 +475,21 @@ describe('gatekeeper server helpers', () => {
             .toThrow('limit must be a positive integer');
     });
 
-    it('formats durations and byte counts', () => {
-        expect(helpers.formatDuration(0)).toBe('0 seconds');
-        expect(helpers.formatDuration(1)).toBe('1 second');
-        expect(helpers.formatDuration(61)).toBe('1 minute, 1 second');
-        expect(helpers.formatDuration(3661)).toBe('1 hour, 1 minute, 1 second');
-        expect(helpers.formatDuration(90061)).toBe('1 day, 1 hour, 1 minute, 1 second');
-        expect(helpers.formatDuration(180122)).toBe('2 days, 2 hours, 2 minutes, 2 seconds');
+    it.each([
+        [undefined, undefined], [null, undefined], [true, true], [false, false], ['true', true], ['false', false],
+    ])('parses the optional history flag %p', (value, expected) => {
+        expect(helpers.parseIndexExportRequest({ mode: 'changes', includeDIDHistories: value }))
+            .toStrictEqual({ mode: 'changes', cursor: undefined, limit: undefined,
+                includeOperations: undefined, includeDIDHistories: expected });
+    });
 
-        expect(helpers.formatBytes(0)).toBe('0 Byte');
-        expect(helpers.formatBytes(1024)).toBe('1.00 KB');
-        expect(helpers.formatBytes(1024 * 1024)).toBe('1.00 MB');
+    it.each([0, 1, [], {}, 'yes', 'FALSE', ''])('rejects a malformed history flag %p', value => {
+        expect(() => helpers.parseIndexExportRequest({ mode: 'changes', includeDIDHistories: value }))
+            .toThrow('includeDIDHistories must be a boolean');
+    });
+
+    it('ignores the history flag for snapshots', () => {
+        expect(helpers.parseIndexExportRequest({ mode: 'snapshot', includeDIDHistories: 'invalid' }))
+            .toStrictEqual({ mode: 'snapshot', cursor: undefined, checkpointCursor: undefined, limit: undefined });
     });
 });

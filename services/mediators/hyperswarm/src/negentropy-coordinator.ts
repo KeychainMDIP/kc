@@ -75,6 +75,7 @@ type NegentropyMessage =
     | NegCloseMessage;
 
 interface PeerSyncSession {
+    indexEpoch?: string;
     sessionId: string;
     peerKey: string;
     initiator: boolean;
@@ -86,6 +87,9 @@ interface PeerSyncSession {
     currentWindowEngine: NegentropyWindowEngine | null;
     startedAt: number;
     lastActivity: number;
+    pendingImports: number;
+    recoveryRefreshes: number;
+    deferredClose?: NegCloseMessage;
     pendingHaveIds: Set<string>;
     pendingNeedIds: Set<string>;
     unresolvedNeedIds: Set<string>;
@@ -125,6 +129,7 @@ interface NegentropyCoordinatorOptions {
     canStartBackgroundPrebuild(): boolean;
     terminatePeerConnection(peerKey: string, reason: string): void;
     onSessionClosed(peerKey: string, reason: string): void | Promise<void>;
+    onIndexRefreshed(source: string, sync: BootstrapResult): Promise<void>;
 }
 
 interface NegOpenSchedulingState {
@@ -141,12 +146,20 @@ interface CachedWindowSnapshot {
 }
 
 interface WindowSnapshotBuild {
+    attempt: number;
     changeSeq: number;
     windowId: string;
     snapshot: NegentropyWindowSnapshot;
 }
 
 type WindowSnapshotRetention = 'none' | 'historical' | 'canonical_responder';
+
+class SnapshotContentionError extends Error {
+    constructor() {
+        super('negentropy snapshot remained dirty after rebuild');
+        this.name = 'SnapshotContentionError';
+    }
+}
 
 function shortName(peerKey: string): string {
     return peerKey.slice(0, 4) + '-' + peerKey.slice(-4);
@@ -206,6 +219,8 @@ function createSessionState(
         currentWindowEngine: null,
         startedAt: now,
         lastActivity: now,
+        pendingImports: 0,
+        recoveryRefreshes: 0,
         pendingHaveIds: new Set<string>(),
         pendingNeedIds: new Set<string>(),
         unresolvedNeedIds: new Set<string>(),
@@ -230,6 +245,7 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
     let adapterChangeSeq = 0;
     let adapterBuiltSeq = -1;
     let storeMutationsInFlight = 0;
+    const storeMutationDrainWaiters = new Set<() => void>();
     const adapterWindowSnapshots = new Map<number, CachedWindowSnapshot>();
     let rebuildPromise: Promise<WindowSnapshotBuild> | null = null;
     let backgroundPrebuildQueued = false;
@@ -259,6 +275,7 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             initiator,
             options.maxRoundsPerSession,
         );
+        session.indexEpoch = options.importPipeline.indexEpoch;
         peerSessions.set(peerKey, session);
         const conn = options.getConnection(peerKey);
         if (conn) {
@@ -315,11 +332,15 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                 );
             });
         void trackWork(callback);
-        maybeStartBackgroundPrebuild('session_closed');
+        if (reason !== 'snapshot_busy') {
+            maybeStartBackgroundPrebuild('session_closed');
+        }
 
-        log.debug({
+        log.info({
             peer: shortName(peerKey),
             mode: 'negentropy',
+            sessionId: session.sessionId,
+            durationMs: Date.now() - session.startedAt,
             rounds: session.rounds,
             pendingHave: session.pendingHaveIds.size,
             pendingNeed: session.pendingNeedIds.size,
@@ -340,7 +361,6 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
     function invalidateNegentropyAdapterCache(): void {
         markNegentropyAdapterDirty();
         adapterBuiltSeq = -1;
-        rebuildPromise = null;
         backgroundPrebuildQueued = false;
     }
 
@@ -445,7 +465,26 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             finished = true;
             storeMutationsInFlight -= 1;
             markNegentropyAdapterDirty();
+            if (storeMutationsInFlight === 0) {
+                const waiters = [...storeMutationDrainWaiters];
+                storeMutationDrainWaiters.clear();
+                for (const resolve of waiters) {
+                    resolve();
+                }
+            }
         };
+    }
+
+    async function waitForStoreMutationsToDrain(): Promise<void> {
+        if (shutdownStarted) {
+            throw new Error('mediator is shutting down');
+        }
+        while (storeMutationsInFlight > 0 && !shutdownStarted) {
+            await new Promise<void>(resolve => storeMutationDrainWaiters.add(resolve));
+        }
+        if (shutdownStarted) {
+            throw new Error('mediator is shutting down');
+        }
     }
 
     function getSessionWindow(session: PeerSyncSession): ReconciliationWindow | null {
@@ -547,6 +586,11 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             }
         })()
             .catch(error => {
+                if (error instanceof SnapshotContentionError) {
+                    backgroundPrebuildQueued = false;
+                    log.debug({ reason }, 'background negentropy prebuild deferred after store contention');
+                    return;
+                }
                 log.error({ error, reason }, 'background negentropy prebuild failed');
             })
             .finally(() => {
@@ -574,30 +618,102 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         reason: string,
         retention: WindowSnapshotRetention = 'none',
     ): Promise<NegentropyWindowSnapshot> {
-        if (shutdownStarted) {
-            throw new Error('mediator is shutting down');
-        }
-        if (!negentropyAdapter) {
-            throw new Error('negentropy adapter unavailable');
-        }
-
         const targetWindowId = makeWindowId(window);
-        const cached = getCachedWindowSnapshot(window);
-        if (cached) {
-            return cached;
-        }
+        const maxTargetBuildAttempts = reason.startsWith('background_') ? 1 : 2;
+        let targetBuildAttempts = 0;
 
-        if (rebuildPromise) {
-            const completedBuild = await rebuildPromise;
+        while (true) {
             if (shutdownStarted) {
                 throw new Error('mediator is shutting down');
             }
-            const cachedAfterWait = getCachedWindowSnapshot(window);
-            if (cachedAfterWait) {
-                return cachedAfterWait;
+            if (!negentropyAdapter) {
+                throw new Error('negentropy adapter unavailable');
             }
-            if (completedBuild.changeSeq === adapterChangeSeq
-                && completedBuild.windowId === targetWindowId) {
+
+            await waitForStoreMutationsToDrain();
+            if (storeMutationsInFlight > 0) {
+                continue;
+            }
+            const cached = getCachedWindowSnapshot(window);
+            if (cached) {
+                return cached;
+            }
+
+            if (rebuildPromise) {
+                const completedBuild = await rebuildPromise;
+                if (completedBuild.windowId === targetWindowId) {
+                    targetBuildAttempts = Math.max(targetBuildAttempts, completedBuild.attempt);
+                }
+                if (shutdownStarted) {
+                    throw new Error('mediator is shutting down');
+                }
+                const cachedAfterWait = getCachedWindowSnapshot(window);
+                if (cachedAfterWait) {
+                    return cachedAfterWait;
+                }
+                if (storeMutationsInFlight === 0
+                    && completedBuild.changeSeq === adapterChangeSeq
+                    && completedBuild.windowId === targetWindowId) {
+                    adapterBuiltSeq = completedBuild.changeSeq;
+                    retainWindowSnapshot(
+                        window,
+                        completedBuild.snapshot,
+                        completedBuild.changeSeq,
+                        retention,
+                    );
+                    return cloneSnapshotForWindow(completedBuild.snapshot, window);
+                }
+                continue;
+            }
+
+            if (targetBuildAttempts >= maxTargetBuildAttempts) {
+                throw new SnapshotContentionError();
+            }
+            const attempt = targetBuildAttempts + 1;
+            targetBuildAttempts = attempt;
+            const rebuildStartSeq = adapterChangeSeq;
+            const rebuildStartedAt = Date.now();
+            const adapter = negentropyAdapter;
+            const currentRebuildPromise = (async () => {
+                const snapshot = await adapter.buildSnapshotForWindow(window);
+                if (!snapshot) {
+                    throw new Error('negentropy snapshot build returned no snapshot');
+                }
+                const adapterBuiltAt = Date.now();
+                log.debug(
+                    {
+                        reason,
+                        durationMs: adapterBuiltAt - rebuildStartedAt,
+                        adapterBuiltAt,
+                        windowId: targetWindowId,
+                        window: windowLabel(window),
+                        dirtyAfterRebuild: storeMutationsInFlight > 0
+                            || rebuildStartSeq !== adapterChangeSeq,
+                    },
+                    'negentropy adapter rebuilt from sync-store',
+                );
+                return {
+                    attempt,
+                    changeSeq: rebuildStartSeq,
+                    windowId: targetWindowId,
+                    snapshot,
+                };
+            })();
+
+            rebuildPromise = currentRebuildPromise;
+            let completedBuild: WindowSnapshotBuild;
+            try {
+                completedBuild = await currentRebuildPromise;
+            }
+            finally {
+                if (rebuildPromise === currentRebuildPromise) {
+                    rebuildPromise = null;
+                }
+            }
+
+            if (storeMutationsInFlight === 0
+                && completedBuild.changeSeq === adapterChangeSeq) {
+                adapterBuiltSeq = completedBuild.changeSeq;
                 retainWindowSnapshot(
                     window,
                     completedBuild.snapshot,
@@ -607,44 +723,6 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                 return cloneSnapshotForWindow(completedBuild.snapshot, window);
             }
         }
-
-        const rebuildStartSeq = adapterChangeSeq;
-        const rebuildStartedAt = Date.now();
-        const currentRebuildPromise = (async () => {
-            const snapshot = await negentropyAdapter!.buildSnapshotForWindow(window);
-            adapterBuiltSeq = rebuildStartSeq;
-            retainWindowSnapshot(window, snapshot, rebuildStartSeq, retention);
-            const adapterBuiltAt = Date.now();
-            log.debug(
-                {
-                    reason,
-                    durationMs: adapterBuiltAt - rebuildStartedAt,
-                    adapterBuiltAt,
-                    windowId: targetWindowId,
-                    window: windowLabel(window),
-                    dirtyAfterRebuild: isNegentropyAdapterDirty(),
-                },
-                'negentropy adapter rebuilt from sync-store',
-            );
-            return {
-                changeSeq: rebuildStartSeq,
-                windowId: targetWindowId,
-                snapshot,
-            };
-        })();
-
-        rebuildPromise = currentRebuildPromise;
-        let completedBuild: WindowSnapshotBuild;
-        try {
-            completedBuild = await currentRebuildPromise;
-        }
-        finally {
-            if (rebuildPromise === currentRebuildPromise) {
-                rebuildPromise = null;
-            }
-        }
-
-        return cloneSnapshotForWindow(completedBuild.snapshot, window);
     }
 
     async function startNextNegentropyWindow(peerKey: string, session: PeerSyncSession): Promise<void> {
@@ -1003,9 +1081,13 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         return options.sendToPeer(peerKey, msg);
     }
 
-    function sendNegClose(peerKey: string, session: PeerSyncSession, reason: string): boolean {
+    function sendNegClose(
+        peerKey: string,
+        session: PeerSyncSession,
+        reason: string,
+        windowId = session.windowId ?? 'none',
+    ): boolean {
         session.localClosed = true;
-        const windowId = session.windowId ?? 'none';
         const closeMsg: NegCloseMessage = {
             ...options.createBaseMessage('neg_close'),
             sessionId: session.sessionId,
@@ -1170,9 +1252,20 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             kind: 'terminal',
             name: peerKey,
             data: operations,
+            indexEpoch: session.indexEpoch,
             cancelled: () => peerSessions.get(peerKey) !== session,
         });
         if (peerSessions.get(peerKey) !== session) {
+            return;
+        }
+        if (imported.indexEpochChanged) {
+            sendNegClose(peerKey, session, 'gatekeeper_reset');
+            closePeerSession(peerKey, 'gatekeeper_reset');
+            return;
+        }
+        if (imported.dependencyUnavailable) {
+            sendNegClose(peerKey, session, 'gatekeeper_processing_unavailable');
+            closePeerSession(peerKey, 'gatekeeper_processing_unavailable');
             return;
         }
         if (imported.retryable) {
@@ -1202,6 +1295,7 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         if (!session.reconciliationComplete) {
             return;
         }
+        if (session.pendingImports > 0) return;
 
         if (!carryReceivedUnresolvedNeeds(session)) {
             return;
@@ -1386,7 +1480,8 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         const globalOrderedCatchupActive = schedulingState?.globalActive ?? false;
         const peerOrderedCatchupActive = schedulingState?.peerActive ?? false;
 
-        if (conflictDecision.action === 'ignore' || globalOrderedCatchupActive || peerOrderedCatchupActive) {
+        if (conflictDecision.action === 'ignore' || globalOrderedCatchupActive || peerOrderedCatchupActive
+            || !options.importPipeline.available) {
             const remoteWindowId = typeof msg.windowId === 'string' ? msg.windowId : '';
             const rejectionSent = remoteSessionId.length > 0
                 && remoteWindowId.length > 0
@@ -1396,9 +1491,9 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                     sessionId: remoteSessionId,
                     windowId: remoteWindowId,
                     round: Number.isInteger(msg.round) ? msg.round : 0,
-                    reason: 'ordered_catchup_active',
+                    reason: options.importPipeline.available ? 'ordered_catchup_active' : 'gatekeeper_processing_unavailable',
                 });
-            log.warn(
+            log.debug(
                 {
                     peer: shortName(peerKey),
                     remoteSessionId,
@@ -1410,7 +1505,7 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                     postImportActive: schedulingState?.transitionActive ?? false,
                     rejectionSent,
                 },
-                'rejecting neg_open while ordered catch-up active'
+                'rejecting neg_open while synchronization is paused or ordered catch-up is active'
             );
             return;
         }
@@ -1463,17 +1558,37 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             session.windows.push(window);
             session.windowIndex = session.windows.length - 1;
         }
-        const snapshot = await ensureWindowAdapterFresh(
-            window,
-            'session_open_responder',
-            'canonical_responder',
-        );
-        if (peerSessions.get(peerKey) !== session) {
-            return;
+        let snapshot: NegentropyWindowSnapshot;
+        try {
+            snapshot = await ensureWindowAdapterFresh(
+                window,
+                'session_open_responder',
+                'canonical_responder',
+            );
+            if (peerSessions.get(peerKey) !== session) {
+                return;
+            }
+            initializeSessionWindowState(session, window, msg.windowId, cloneWindowStats(snapshot.stats)!);
+            session.currentWindowSnapshot = snapshot;
+            session.currentWindowEngine = negentropyAdapter.createEngineForSnapshot(snapshot);
         }
-        initializeSessionWindowState(session, window, msg.windowId, cloneWindowStats(snapshot.stats)!);
-        session.currentWindowSnapshot = snapshot;
-        session.currentWindowEngine = negentropyAdapter.createEngineForSnapshot(snapshot);
+        catch (error) {
+            if (peerSessions.get(peerKey) === session) {
+                const reason = error instanceof SnapshotContentionError
+                    ? 'snapshot_busy'
+                    : 'snapshot_build_failed';
+                sendNegClose(peerKey, session, reason, msg.windowId);
+                closePeerSession(peerKey, reason);
+            }
+            if (error instanceof SnapshotContentionError) {
+                log.debug(
+                    { peer: shortName(peerKey), sessionId: msg.sessionId },
+                    'negentropy responder deferred after snapshot contention',
+                );
+                return;
+            }
+            throw error;
+        }
         touchPeerSession(peerKey);
         await handleNegentropyRoundAsResponder(peerKey, session, decodeNegentropyFrame(msg.frame));
     }
@@ -1517,6 +1632,52 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         }
     }
 
+    async function importReceivedOperations(peerKey: string, session: PeerSyncSession, operations: Operation[]) {
+        session.pendingImports += 1;
+        try {
+            const imported = await options.importPipeline.enqueue({
+                kind: 'remote', name: peerKey, data: operations, indexEpoch: session.indexEpoch,
+                cancelled: () => peerSessions.get(peerKey) !== session,
+            });
+            if (!imported.indexRefreshRequired || peerSessions.get(peerKey) !== session) return imported;
+
+            // A timed-out request can commit without returning its accepted operation hashes.
+            session.recoveryRefreshes += 1;
+            try {
+                const source = 'negentropy_processing_recovery';
+                const sync = await options.importPipeline.refreshIndex(source);
+                await options.onIndexRefreshed(source, sync);
+                if (peerSessions.get(peerKey) !== session) return imported;
+                const ids = operations.flatMap(operation => {
+                    const mapped = mapOperationToSyncKey(operation);
+                    return mapped.ok ? [mapped.value.idHex] : [];
+                });
+                for (const chunk of chunkIds(ids, options.maxIdsPerLookup)) {
+                    const rows = await options.syncStore.getByIds(chunk);
+                    if (peerSessions.get(peerKey) !== session) return imported;
+                    imported.knownIds.push(...rows.map(row => row.id));
+                }
+                return imported;
+            }
+            catch (err) {
+                const localUnavailable = (err as { code?: string } | null)?.code === 'gatekeeper_processing_unavailable';
+                if (shutdownStarted || localUnavailable) {
+                    log.debug({ err, peer: shortName(peerKey) }, 'Gatekeeper processing recovery mirror deferred');
+                }
+                else {
+                    log.error({ err, peer: shortName(peerKey) }, 'Failed to mirror Gatekeeper processing recovery');
+                }
+                return { ...imported, retryable: true, dependencyUnavailable: true };
+            }
+            finally {
+                session.recoveryRefreshes -= 1;
+            }
+        }
+        finally {
+            session.pendingImports -= 1;
+        }
+    }
+
     async function handleOpsPushMessage(peerKey: string, msg: OpsPushMessage): Promise<void> {
         const session = peerSessions.get(peerKey);
         if (!session || session.sessionId !== msg.sessionId) {
@@ -1541,13 +1702,19 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                 return;
             }
 
-            const imported = await options.importPipeline.enqueue({
-                kind: 'remote',
-                name: peerKey,
-                data: unprovenBatch,
-            });
+            const imported = await importReceivedOperations(peerKey, session, unprovenBatch);
 
             if (peerSessions.get(peerKey) !== session) {
+                return;
+            }
+            if (imported.indexEpochChanged) {
+                sendNegClose(peerKey, session, 'gatekeeper_reset');
+                closePeerSession(peerKey, 'gatekeeper_reset');
+                return;
+            }
+            if (imported.dependencyUnavailable) {
+                sendNegClose(peerKey, session, 'gatekeeper_processing_unavailable');
+                closePeerSession(peerKey, 'gatekeeper_processing_unavailable');
                 return;
             }
             for (const operation of unprovenBatch) {
@@ -1570,6 +1737,24 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                 session.unresolvedNeedIds.delete(id);
                 session.unresolvedOperations.delete(id);
             }
+            const capacityDeferredIds = new Set(imported.capacityDeferredIds ?? []);
+            if (capacityDeferredIds.size > 0) {
+                for (const id of capacityDeferredIds) {
+                    session.pendingNeedIds.delete(id);
+                    session.unresolvedNeedIds.delete(id);
+                    session.unresolvedOperations.delete(id);
+                }
+                log.info(
+                    { peer: shortName(peerKey), deferred: capacityDeferredIds.size },
+                    'closing incomplete negentropy session after Gatekeeper backpressure',
+                );
+                if (!sendNegClose(peerKey, session, 'gatekeeper_backpressure')) {
+                    closePeerSession(peerKey, 'send_neg_close_failed');
+                    return;
+                }
+                closePeerSession(peerKey, 'gatekeeper_backpressure');
+                return;
+            }
             if (imported.retryable) {
                 for (const operation of unprovenBatch) {
                     const mapped = mapOperationToSyncKey(operation);
@@ -1578,6 +1763,8 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                         session.unresolvedOperations.delete(mapped.value.idHex);
                     }
                 }
+                touchPeerSession(peerKey);
+                return;
             }
             else {
                 for (const operation of unprovenBatch) {
@@ -1589,6 +1776,11 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                 }
             }
             await maybeFinalizeInitiatorSession(peerKey, session);
+            if (session.pendingImports === 0 && session.deferredClose) {
+                const close = session.deferredClose;
+                session.deferredClose = undefined;
+                await handleNegCloseMessage(peerKey, close);
+            }
         }
 
         if (peerSessions.get(peerKey) === session) {
@@ -1608,6 +1800,10 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
                 }
             }
             if (msg.reason === 'complete') {
+                if (session.pendingImports > 0) {
+                    session.deferredClose = msg;
+                    return;
+                }
                 const unresolvedRefreshed = await refreshStoredUnresolvedNeeds(peerKey, session);
                 if (peerSessions.get(peerKey) !== session) {
                     return;
@@ -1643,7 +1839,7 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             initiator: boolean;
         },
     ): Promise<boolean> {
-        if (shutdownStarted) {
+        if (shutdownStarted || !options.importPipeline.available) {
             return false;
         }
         const conn = options.getConnection(peerKey);
@@ -1659,6 +1855,10 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             const peerLatestSignedTimestamp = conn.capabilities.latestSignedTimestamp;
             const initialWindow = await buildInitialHistoryWindowForSession(peerLatestSignedTimestamp);
             if (peerSessions.get(peerKey) !== session) {
+                return false;
+            }
+            if (!options.importPipeline.available) {
+                closePeerSession(peerKey, 'gatekeeper_processing_unavailable');
                 return false;
             }
             session.windows = [initialWindow];
@@ -1682,7 +1882,17 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         }
         catch (error) {
             if (peerSessions.get(peerKey) === session) {
-                closePeerSession(peerKey, 'start_negentropy_failed');
+                closePeerSession(
+                    peerKey,
+                    error instanceof SnapshotContentionError ? 'snapshot_busy' : 'start_negentropy_failed',
+                );
+            }
+            if (error instanceof SnapshotContentionError) {
+                log.debug(
+                    { peer: shortName(peerKey), sessionId: session.sessionId },
+                    'negentropy initiator deferred after snapshot contention',
+                );
+                return false;
             }
             throw error;
         }
@@ -1696,26 +1906,46 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         if (shutdownStarted) {
             return;
         }
-        if (message.type === 'neg_open') {
-            const conn = options.getConnection(peerKey);
-            if (conn) {
-                await handleNegOpenMessage(peerKey, conn, message, schedulingState);
+        try {
+            if (message.type === 'neg_open') {
+                const conn = options.getConnection(peerKey);
+                if (conn) {
+                    await handleNegOpenMessage(peerKey, conn, message, schedulingState);
+                }
+                return;
             }
-            return;
+            if (message.type === 'neg_msg') {
+                await handleNegMsgMessage(peerKey, message);
+                return;
+            }
+            if (message.type === 'ops_req') {
+                await handleOpsReqMessage(peerKey, message);
+                return;
+            }
+            if (message.type === 'ops_push') {
+                await handleOpsPushMessage(peerKey, message);
+                return;
+            }
+            await handleNegCloseMessage(peerKey, message);
         }
-        if (message.type === 'neg_msg') {
-            await handleNegMsgMessage(peerKey, message);
-            return;
+        catch (error) {
+            if (!(error instanceof SnapshotContentionError)) {
+                throw error;
+            }
+
+            const currentSession = peerSessions.get(peerKey);
+            const session = currentSession?.sessionId === message.sessionId
+                ? currentSession
+                : undefined;
+            if (session) {
+                sendNegClose(peerKey, session, 'snapshot_busy');
+                closePeerSession(peerKey, 'snapshot_busy');
+            }
+            log.debug(
+                { peer: shortName(peerKey), sessionId: message.sessionId },
+                'negentropy session deferred after snapshot contention',
+            );
         }
-        if (message.type === 'ops_req') {
-            await handleOpsReqMessage(peerKey, message);
-            return;
-        }
-        if (message.type === 'ops_push') {
-            await handleOpsPushMessage(peerKey, message);
-            return;
-        }
-        await handleNegCloseMessage(peerKey, message);
     }
 
     async function initializeAdapter(): Promise<void> {
@@ -1763,7 +1993,13 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         }
     }
 
-    function reset(): void {
+    function reset(reason?: string): void {
+        if (reason) {
+            for (const [peerKey, session] of peerSessions) {
+                sendNegClose(peerKey, session, reason);
+                closePeerSession(peerKey, reason);
+            }
+        }
         peerSessions.clear();
         invalidateNegentropyAdapterCache();
     }
@@ -1775,6 +2011,11 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         shutdownStarted = true;
         backgroundPrebuildQueued = false;
         peerSessions.clear();
+        const waiters = [...storeMutationDrainWaiters];
+        storeMutationDrainWaiters.clear();
+        for (const resolve of waiters) {
+            resolve();
+        }
         shutdownPromise = (async () => {
             while (activeWork.size > 0 || backgroundPrebuildPromise || rebuildPromise) {
                 const work = [
@@ -1834,10 +2075,20 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
         },
         expire(now = Date.now()): void {
             for (const [peerKey, session] of peerSessions) {
+                if (session.pendingImports > 0 && (options.importPipeline.recovering || session.recoveryRefreshes > 0)) {
+                    session.lastActivity = now;
+                    continue;
+                }
                 if (now - session.lastActivity > options.idleTimeoutMs) {
                     sendNegClose(peerKey, session, 'idle_timeout');
                     closePeerSession(peerKey, 'idle_timeout');
                 }
+            }
+        },
+        interruptForOrderedCatchup(): void {
+            for (const [peerKey, session] of peerSessions) {
+                sendNegClose(peerKey, session, 'ordered_catchup_active');
+                closePeerSession(peerKey, 'ordered_catchup_active');
             }
         },
         removePeer(peerKey: string, reason: string): void {

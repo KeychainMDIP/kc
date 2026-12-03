@@ -2,10 +2,11 @@ import asyncLib from 'async';
 
 import type GatekeeperClient from '@mdip/gatekeeper/client';
 import type CipherNode from '@mdip/cipher/node';
-import type { Operation } from '@mdip/gatekeeper/types';
+import type { EventQueueStatus, Operation } from '@mdip/gatekeeper/types';
 import { generateCID } from '@mdip/ipfs/utils';
 import { childLogger } from '@mdip/common/logger';
-import { bootstrapSyncStoreFromGatekeeper, type BootstrapResult } from './bootstrap.js';
+import { waitForTimeout } from '@mdip/common/utils';
+import { bootstrapSyncStoreFromGatekeeper, HYPR_INDEX_SYNC_STATE_KEYS, type BootstrapResult } from './bootstrap.js';
 import type { OperationSyncStore, SyncOperationWriteRecord } from './db/types.js';
 import {
     addAggregateSample,
@@ -29,17 +30,27 @@ const GATEKEEPER_BATCH_SIZE = 100;
 const KNOWN_OPERATION_LOOKUP_LIMIT = 300;
 const RETRY_LOOKUP_LIMIT = 1_000;
 const MAX_PENDING_SYNC_RECORDS = 1_000;
+const PROCESSING_RECOVERY_MS = 5 * 60_000;
+const STATUS_TIMEOUT_MS = 5_000;
+const MAX_RECOVERY_DELAY_MS = 5_000;
+const MAX_RETRY_DELAY_IDS = 25_000;
 export const TERMINAL_REJECTED_SYNC_ORDER = Number.MAX_SAFE_INTEGER;
 
-interface ImportQueueResult {
+export interface ImportQueueResult {
     knownIds: string[];
     persistedIds: string[];
+    pendingIds: string[];
+    capacityDeferredIds: string[];
     retryable: boolean;
+    indexEpochChanged?: boolean;
+    dependencyUnavailable?: boolean;
+    indexRefreshRequired?: boolean;
 }
 
 interface ImportRequestBase {
     name: string;
     data: Operation[];
+    indexEpoch?: string;
 }
 
 interface RemoteImportRequest extends ImportRequestBase {
@@ -64,18 +75,27 @@ type ImportPipelineRequest =
     | LocalQueueImportRequest
     | TerminalImportRequest;
 
+type PipelineWork =
+    | { kind: 'import'; request: ImportPipelineRequest; indexEpoch?: string }
+    | { kind: 'refresh'; source: string };
+
 export interface ImportPipelineOptions {
-    gatekeeper: Pick<GatekeeperClient, 'exportIndex' | 'importBatch' | 'isReady' | 'processEvents'>;
+    gatekeeper: Pick<GatekeeperClient, 'exportIndex' | 'importBatch' | 'isReady' | 'processEvents' | 'getStatus'>;
+    signal?: AbortSignal;
     syncStore: OperationSyncStore;
     cipher: Pick<CipherNode, 'canonicalizeJSON' | 'hashJSON'>;
     syncStats: MediatorSyncStats;
+    retryDelayMs: number;
     beginStoreMutation(source: string): () => void;
     onStoreChanged(source: string): void;
 }
 
 export interface ImportPipeline {
+    readonly indexEpoch?: string;
     readonly queued: number;
     readonly running: number;
+    readonly available: boolean;
+    readonly recovering: boolean;
     enqueue(
         request: ImportPipelineRequest,
         onComplete?: (result: ImportQueueResult) => void,
@@ -86,7 +106,13 @@ export interface ImportPipeline {
 }
 
 function emptyResult(retryable = false): ImportQueueResult {
-    return { knownIds: [], persistedIds: [], retryable };
+    return {
+        knownIds: [],
+        persistedIds: [],
+        pendingIds: [],
+        capacityDeferredIds: [],
+        retryable,
+    };
 }
 
 function shortName(value: string): string {
@@ -99,21 +125,183 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
         syncStore,
         cipher,
         syncStats,
+        retryDelayMs,
         beginStoreMutation,
         onStoreChanged,
     } = options;
     const pendingSyncRecords = new Map<string, SyncOperationWriteRecord>();
+    const retryDelays = new Map<string, { kind: 'pending' | 'capacity'; deadline: number }>();
     const terminalOperationCids = new Set<string>();
     const activeIndexRefreshes = new Set<Promise<BootstrapResult>>();
     let accepting = true;
+    let indexEpoch: string | undefined;
+    let invalidatedEpoch: string | undefined;
+    let processRetryNeeded = false;
     let shutdownPromise: Promise<void> | null = null;
+    let processingState: 'ready' | 'recovering' | 'paused' = 'ready';
+    let recoveryGeneration = 0;
+    let mirroredRecoveryGeneration = 0;
+    let nextRecoveryProbeAt = 0;
+    let lastProcessingQueue: EventQueueStatus | undefined;
+    const recoveryAbort = new AbortController();
+    const recoverySignal = options.signal
+        ? AbortSignal.any([options.signal, recoveryAbort.signal])
+        : recoveryAbort.signal;
+
+    function processingUnavailable(): Error {
+        return Object.assign(new Error('Gatekeeper processing is unavailable'), {
+            code: 'gatekeeper_processing_unavailable',
+        });
+    }
+
+    async function processingIdle(): Promise<boolean> {
+        nextRecoveryProbeAt = Date.now() + MAX_RECOVERY_DELAY_MS;
+        try {
+            const status = await gatekeeper.getStatus({
+                timeoutMs: STATUS_TIMEOUT_MS,
+                maxResponseBytes: 64 * 1024,
+                signal: recoverySignal,
+            });
+            const state = status?.eventsQueue;
+            lastProcessingQueue = state && typeof state.active === 'boolean'
+                && [state.staged, state.pending, state.processing, state.total].every(count => Number.isSafeInteger(count) && count >= 0)
+                ? { staged: state.staged, pending: state.pending, processing: state.processing, total: state.total, active: state.active }
+                : undefined;
+            return state?.active === false;
+        }
+        catch (err) {
+            recoverySignal.throwIfAborted();
+            log.debug({ err }, 'Gatekeeper processing recovery probe failed');
+            return false;
+        }
+    }
+
+    async function processEvents(expectedIndexEpoch: string | undefined, source: string) {
+        let recoveryStartedAt: number | undefined;
+        let delayMs = 1_000;
+        try {
+            for (;;) {
+                recoverySignal.throwIfAborted();
+                assertCurrentEpoch(expectedIndexEpoch);
+                try {
+                    const response = expectedIndexEpoch === undefined
+                        ? await gatekeeper.processEvents()
+                        : await gatekeeper.processEvents(expectedIndexEpoch);
+                    assertCurrentEpoch(expectedIndexEpoch);
+                    if (!response.busy) {
+                        if (recoveryStartedAt !== undefined) {
+                            processingState = 'ready';
+                            log.info({ source, expectedIndexEpoch, durationMs: Date.now() - recoveryStartedAt, eventsQueue: lastProcessingQueue },
+                                'Gatekeeper processing recovered');
+                        }
+                        return { response, recovered: recoveryStartedAt !== undefined };
+                    }
+                }
+                catch (err) {
+                    // GatekeeperClient exposes request deadlines as strings, not Axios errors.
+                    if (typeof err !== 'string' || !/^timeout of \d+ms exceeded$/.test(err)) throw err;
+                }
+
+                if (recoveryStartedAt === undefined) {
+                    recoveryStartedAt = Date.now();
+                    lastProcessingQueue = undefined;
+                    processingState = 'recovering';
+                    recoveryGeneration += 1;
+                    log.warn({ source, expectedIndexEpoch }, 'Waiting for Gatekeeper processing after timeout or busy response');
+                }
+                for (;;) {
+                    recoverySignal.throwIfAborted();
+                    const remainingMs = PROCESSING_RECOVERY_MS - (Date.now() - recoveryStartedAt);
+                    if (remainingMs <= 0) throw processingUnavailable();
+                    await waitForTimeout(Math.min(delayMs, remainingMs), recoverySignal);
+                    if (Date.now() - recoveryStartedAt >= PROCESSING_RECOVERY_MS) throw processingUnavailable();
+                    const idle = await processingIdle();
+                    if (Date.now() - recoveryStartedAt >= PROCESSING_RECOVERY_MS) throw processingUnavailable();
+                    delayMs = Math.min(delayMs * 2, MAX_RECOVERY_DELAY_MS);
+                    if (idle) break;
+                }
+            }
+        }
+        finally {
+            if (processingState === 'recovering') {
+                processingState = 'paused';
+                if (!recoverySignal.aborted) {
+                    log.warn({ source, expectedIndexEpoch, durationMs: Date.now() - recoveryStartedAt!, eventsQueue: lastProcessingQueue },
+                        'Gatekeeper processing recovery interrupted, imports paused until index refresh');
+                }
+            }
+        }
+    }
 
     async function generateOperationCid(operation: Operation): Promise<string> {
         const canonical = cipher.canonicalizeJSON(operation);
         return generateCID(JSON.parse(canonical));
     }
 
-    async function importBatch(batch: Operation[]) {
+    function assertCurrentEpoch(expected?: string): void {
+        if (expected !== undefined && (expected !== indexEpoch || expected === invalidatedEpoch)) {
+            throw Object.assign(new Error('Synchronization work belongs to an old Gatekeeper epoch'), {
+                code: 'stale_import_epoch',
+            });
+        }
+    }
+
+    function getVerifiedOperationId(operation: Operation): string | undefined {
+        const mapped = mapOperationToSyncKey(operation);
+        return mapped.ok && hasContentVerifiedOperationId(operation, cipher)
+            ? mapped.value.idHex
+            : undefined;
+    }
+
+    function recordRetryDelay(ids: Iterable<string>, kind: 'pending' | 'capacity'): void {
+        const deadline = Date.now() + retryDelayMs;
+        for (const id of new Set(ids)) {
+            retryDelays.delete(id);
+            retryDelays.set(id, { kind, deadline });
+            while (retryDelays.size > MAX_RETRY_DELAY_IDS) {
+                const oldestId = retryDelays.keys().next().value!;
+                retryDelays.delete(oldestId);
+            }
+        }
+    }
+
+    function clearRetryDelays(ids: Iterable<string>): void {
+        for (const id of ids) {
+            retryDelays.delete(id);
+        }
+    }
+
+    function filterRetryDelayedOperations(operations: Operation[]): {
+        operations: Operation[];
+        pendingIds: string[];
+        capacityDeferredIds: string[];
+    } {
+        const now = Date.now();
+        const eligible: Operation[] = [];
+        const pendingIds: string[] = [];
+        const capacityDeferredIds: string[] = [];
+
+        for (const operation of operations) {
+            const id = getVerifiedOperationId(operation);
+            const delayed = id ? retryDelays.get(id) : undefined;
+            if (!delayed || delayed.deadline <= now) {
+                if (id && delayed) {
+                    retryDelays.delete(id);
+                }
+                eligible.push(operation);
+                continue;
+            }
+            (delayed.kind === 'pending' ? pendingIds : capacityDeferredIds).push(id!);
+        }
+
+        return {
+            operations: eligible,
+            pendingIds: Array.from(new Set(pendingIds)),
+            capacityDeferredIds: Array.from(new Set(capacityDeferredIds)),
+        };
+    }
+
+    async function importBatch(batch: Operation[], expectedIndexEpoch?: string) {
         const hash = cipher.hashJSON(batch);
         const now = new Date();
         const isoTime = now.toISOString();
@@ -127,12 +315,26 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
 
         log.debug(`importBatch: ${shortName(hash)} merging ${events.length} events...`);
         const importStart = Date.now();
-        const response = await gatekeeper.importBatch(events);
+        const response = await (expectedIndexEpoch === undefined
+            ? gatekeeper.importBatch(events)
+            : gatekeeper.importBatch(events, expectedIndexEpoch)).catch(error => {
+            // The server may have admitted work before its response was lost.
+            processRetryNeeded = true;
+            throw error;
+        });
         log.debug({ durationMs: Date.now() - importStart }, 'importBatch');
         log.debug(`* ${JSON.stringify(response)}`);
         syncStats.opsRejected += response.rejected ?? 0;
 
-        return partitionImportBatchOperations(batch, response.rejectedIndices);
+        return {
+            response,
+            ...partitionImportBatchOperations(
+                batch,
+                response.rejectedIndices,
+                response.capacityDeferredIndices,
+                response.processedIndices,
+            ),
+        };
     }
 
     async function recordTerminalOperationCids(operations: Operation[], source: string): Promise<void> {
@@ -276,55 +478,199 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
             },
             'sync-store persist processed ops'
         );
-        return attemptedRecords.map(record => record.id);
+        const persistedIds = attemptedRecords.map(record => record.id);
+        clearRetryDelays(persistedIds);
+        return persistedIds;
     }
 
-    async function mergeBatch(batch: Operation[]): Promise<string[]> {
-        const processCandidates: Operation[] = [];
-        const structurallyRejected: Operation[] = [];
+    async function mergeBatch(
+        batch: Operation[],
+        requestIds: Set<string>,
+        expectedIndexEpoch?: string,
+        cancelled?: () => boolean,
+        source = 'local_queue',
+    ): Promise<Omit<ImportQueueResult, 'knownIds'>> {
+        const persistedIds = new Set<string>();
+        const pendingIds = new Set<string>();
+        const capacityDeferredIds = new Set<string>();
+        let retryable = false;
+        let indexRefreshRequired = false;
 
-        for (let offset = 0; offset < batch.length; offset += GATEKEEPER_BATCH_SIZE) {
-            const imported = await importBatch(batch.slice(offset, offset + GATEKEEPER_BATCH_SIZE));
-            processCandidates.push(...imported.processCandidates);
-            structurallyRejected.push(...imported.rejectedOperations);
-        }
+        for (let offset = 0; offset < batch.length || processRetryNeeded; offset += GATEKEEPER_BATCH_SIZE) {
+            assertCurrentEpoch(expectedIndexEpoch);
+            if (cancelled?.()) break;
+            const chunk = batch.slice(offset, offset + GATEKEEPER_BATCH_SIZE);
+            const imported = chunk.length > 0 ? await importBatch(chunk, expectedIndexEpoch) : {
+                response: {
+                    queued: 0, processed: 0, rejected: 0, total: 0, rejectedIndices: [] as number[],
+                    capacityDeferred: 0, capacityDeferredIndices: [] as number[], processedIndices: [] as number[],
+                },
+                processCandidates: [], processedOperations: [], rejectedOperations: [], capacityDeferredOperations: [],
+            };
+            assertCurrentEpoch(expectedIndexEpoch);
+            const chunkIds = new Set(chunk.map(getVerifiedOperationId).filter((id): id is string => !!id));
+            const provisionalIds = new Set([
+                ...imported.processCandidates,
+                ...imported.processedOperations,
+            ].map(getVerifiedOperationId).filter((id): id is string => !!id));
+            const chunkCapacityIds = new Set(
+                imported.capacityDeferredOperations
+                    .map(getVerifiedOperationId)
+                    .filter((id): id is string => !!id)
+            );
+            if (imported.capacityDeferredOperations.some(operation => !getVerifiedOperationId(operation))) {
+                retryable = true;
+            }
+            const retryIds = new Set(chunk.map(mapOperationToSyncKey)
+                .filter(mapped => mapped.ok)
+                .map(mapped => mapped.value.idHex));
+            let structuralRejected = imported.rejectedOperations;
+            let capacityReported = (imported.response.capacityDeferred ?? 0) > 0
+                || (imported.response.capacityDeferredIndices?.length ?? 0) > 0;
 
-        const processStart = Date.now();
-        const response = await gatekeeper.processEvents();
-        log.debug({ durationMs: Date.now() - processStart }, 'processEvents');
-        if (response.busy) {
-            throw new Error('gatekeeper processEvents busy');
-        }
-        const processSummary = { ...response };
-        delete processSummary.acceptedHashes;
-        delete processSummary.acceptedEvents;
-        delete processSummary.rejectedOperations;
-        log.debug(`mergeBatch: ${JSON.stringify(processSummary)}`);
-        syncStats.opsApplied += (response.added ?? 0) + (response.merged ?? 0);
-        syncStats.opsRejected += response.rejected ?? 0;
+            if (imported.response.queued > 0 || imported.response.processed > 0 || capacityReported || processRetryNeeded) {
+                try {
+                    let hasMore = true;
+                    while (hasMore) {
+                        const processStart = Date.now();
+                        const { response, recovered } = await processEvents(expectedIndexEpoch, source);
+                        assertCurrentEpoch(expectedIndexEpoch);
+                        indexRefreshRequired ||= recovered;
+                        log.debug({ durationMs: Date.now() - processStart }, 'processEvents');
+                        const processSummary = { ...response };
+                        delete processSummary.acceptedHashes;
+                        delete processSummary.acceptedEvents;
+                        delete processSummary.rejectedOperations;
+                        delete processSummary.rejectedEvents;
+                        log.debug(`mergeBatch: ${JSON.stringify(processSummary)}`);
+                        syncStats.opsApplied += (response.added ?? 0) + (response.merged ?? 0);
+                        syncStats.opsRejected += response.rejected ?? 0;
 
-        const acceptedToPersist = resolveAcceptedOperationsToPersist(
-            processCandidates,
-            response.acceptedHashes,
-            response.acceptedEvents,
-        );
-        const rejectedToPersist = dedupeOperationsByHash([
-            ...structurallyRejected,
-            ...dedupeOperationsByHash(response.rejectedOperations ?? []),
-        ]);
-        const retryIds = new Set<string>();
-        for (const operation of batch) {
-            const mapped = mapOperationToSyncKey(operation);
-            if (mapped.ok) {
-                retryIds.add(mapped.value.idHex);
+                        const acceptedToPersist = resolveAcceptedOperationsToPersist(
+                            imported.processCandidates,
+                            response.acceptedHashes,
+                            response.acceptedEvents,
+                        );
+                        const rejectedToPersist = dedupeOperationsByHash([
+                            ...structuralRejected,
+                            ...dedupeOperationsByHash(response.rejectedOperations ?? []),
+                        ]);
+                        structuralRejected = [];
+                        const pagePersisted = await persistProcessedOperations(
+                            acceptedToPersist,
+                            rejectedToPersist,
+                            'mergeBatch',
+                            retryIds,
+                        );
+                        for (const id of pagePersisted) {
+                            if (requestIds.has(id)) {
+                                persistedIds.add(id);
+                            }
+                        }
+                        const pageCapacityHashes = response.capacityDeferredHashes ?? [];
+                        let chunkCapacityReported = false;
+                        for (const hash of pageCapacityHashes) {
+                            const id = hash.toLowerCase();
+                            if (chunkIds.has(id)) {
+                                chunkCapacityIds.add(id);
+                                chunkCapacityReported = true;
+                            }
+                        }
+                        // Without hashes, an older response cannot attribute backpressure to a request.
+                        capacityReported ||= chunkCapacityReported
+                            || (response.capacityDeferred ?? 0) > 0 && pageCapacityHashes.length === 0;
+                        hasMore = response.hasMore === true;
+                    }
+                    processRetryNeeded = false;
+                }
+                catch (error) {
+                    processRetryNeeded = true;
+                    throw error;
+                }
+            }
+            else if (structuralRejected.length > 0) {
+                const rejectedPersisted = await persistProcessedOperations(
+                    [],
+                    structuralRejected,
+                    'mergeBatch',
+                    retryIds,
+                );
+                for (const id of rejectedPersisted) {
+                    if (requestIds.has(id)) {
+                        persistedIds.add(id);
+                    }
+                }
+            }
+
+            for (const id of chunkCapacityIds) {
+                if (!persistedIds.has(id)) {
+                    capacityDeferredIds.add(id);
+                }
+            }
+            for (const id of provisionalIds) {
+                if (!persistedIds.has(id) && !capacityDeferredIds.has(id)) {
+                    pendingIds.add(id);
+                }
+            }
+
+            if (capacityReported) {
+                for (const operation of batch.slice(offset + chunk.length)) {
+                    const id = getVerifiedOperationId(operation);
+                    if (id) {
+                        capacityDeferredIds.add(id);
+                    }
+                    else {
+                        retryable = true;
+                    }
+                }
+                break;
             }
         }
-        return persistProcessedOperations(
-            acceptedToPersist,
-            rejectedToPersist,
-            'mergeBatch',
-            retryIds,
-        );
+
+        for (const id of persistedIds) {
+            pendingIds.delete(id);
+            capacityDeferredIds.delete(id);
+        }
+        recordRetryDelay(pendingIds, 'pending');
+        recordRetryDelay(capacityDeferredIds, 'capacity');
+        clearRetryDelays(persistedIds);
+
+        return {
+            persistedIds: Array.from(persistedIds),
+            pendingIds: Array.from(pendingIds),
+            capacityDeferredIds: Array.from(capacityDeferredIds),
+            retryable,
+            ...(indexRefreshRequired && { indexRefreshRequired: true }),
+        };
+    }
+
+    async function mergeWithRetryDelays(
+        batch: Operation[], expectedIndexEpoch?: string, cancelled?: () => boolean, source = 'local_queue',
+    ): Promise<Omit<ImportQueueResult, 'knownIds'>> {
+        const delayed = filterRetryDelayedOperations(batch);
+        if (delayed.operations.length === 0) {
+            return {
+                persistedIds: [],
+                pendingIds: delayed.pendingIds,
+                capacityDeferredIds: delayed.capacityDeferredIds,
+                retryable: false,
+            };
+        }
+
+        const requestIds = new Set(batch.map(getVerifiedOperationId).filter((id): id is string => !!id));
+        const merged = await mergeBatch(delayed.operations, requestIds, expectedIndexEpoch, cancelled, source);
+        const persistedIds = new Set(merged.persistedIds);
+        return {
+            persistedIds: merged.persistedIds,
+            pendingIds: Array.from(new Set([...delayed.pendingIds, ...merged.pendingIds]))
+                .filter(id => !persistedIds.has(id)),
+            capacityDeferredIds: Array.from(new Set([
+                ...delayed.capacityDeferredIds,
+                ...merged.capacityDeferredIds,
+            ])).filter(id => !persistedIds.has(id)),
+            retryable: merged.retryable,
+            ...(merged.indexRefreshRequired && { indexRefreshRequired: true }),
+        };
     }
 
     async function collectTerminalOperations(operations: Operation[]): Promise<Operation[]> {
@@ -384,13 +730,15 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
         return Array.from(selected.values());
     }
 
-    async function processRequest(request: ImportPipelineRequest): Promise<ImportQueueResult> {
+    async function processRequest(request: ImportPipelineRequest, expectedIndexEpoch?: string): Promise<ImportQueueResult> {
         const result = emptyResult();
         if ((request.kind === 'remote' || request.kind === 'terminal') && request.cancelled?.()) {
             return result;
         }
 
         try {
+            assertCurrentEpoch(expectedIndexEpoch);
+            if (processingState !== 'ready') return { ...emptyResult(true), dependencyUnavailable: true };
             if (request.kind === 'remote' && !await gatekeeper.isReady()) {
                 return emptyResult(true);
             }
@@ -399,9 +747,12 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
             }
 
             if (request.kind === 'local_queue') {
-                result.persistedIds = request.phase === 'persist'
-                    ? await persistProcessedOperations(request.data, [], 'flushQueue')
-                    : await mergeBatch(request.data);
+                if (request.phase === 'persist') {
+                    result.persistedIds = await persistProcessedOperations(request.data, [], 'flushQueue');
+                }
+                else {
+                    Object.assign(result, await mergeWithRetryDelays(request.data, expectedIndexEpoch));
+                }
                 return result;
             }
             if (request.kind === 'terminal') {
@@ -411,6 +762,7 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
                     KNOWN_OPERATION_LOOKUP_LIMIT,
                 );
                 result.knownIds = filtered.knownIds;
+                clearRetryDelays(result.knownIds);
                 if (request.cancelled?.()) {
                     return result;
                 }
@@ -439,6 +791,7 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
                 KNOWN_OPERATION_LOOKUP_LIMIT,
             );
             result.knownIds = filtered.knownIds;
+            clearRetryDelays(result.knownIds);
             if (filtered.known > 0) {
                 log.debug(
                     {
@@ -460,16 +813,41 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
             log.debug(
                 `* merging batch (${filtered.operations.length}/${request.data.length} events) from: ${shortName(request.name)} (${request.node || 'anon'}) *`
             );
-            result.persistedIds = await mergeBatch(filtered.operations);
+            Object.assign(result, await mergeWithRetryDelays(filtered.operations, expectedIndexEpoch, request.cancelled, request.name));
         }
         catch (error) {
             result.retryable = true;
-            log.error({ error }, 'mergeBatch error');
+            const code = (error as { code?: string; error?: string } | null)?.code
+                ?? (error as { error?: string } | null)?.error;
+            if (code === 'gatekeeper_processing_unavailable') {
+                result.dependencyUnavailable = true;
+                return result;
+            }
+            if (code === 'gatekeeper_index_epoch_changed' || code === 'stale_import_epoch') {
+                result.indexEpochChanged = true;
+            }
+            else if (processingState === 'paused') {
+                result.dependencyUnavailable = true;
+            }
+            if (code === 'gatekeeper_index_epoch_changed') {
+                invalidatedEpoch = expectedIndexEpoch;
+                log.info({ expectedIndexEpoch }, 'Gatekeeper reset interrupted synchronization');
+            }
+            else if (recoverySignal.aborted) {
+                log.debug({ err: error }, 'Gatekeeper import cancelled during shutdown');
+            }
+            else if (code !== 'stale_import_epoch') {
+                log.error({ error, kind: request.kind, peer: shortName(request.name), operations: request.data.length },
+                    'mergeBatch error');
+            }
         }
         return result;
     }
 
-    const queue = asyncLib.queue<ImportPipelineRequest, ImportQueueResult>(processRequest, 1);
+    // Mirror resets and accepted-operation persistence must share the import boundary.
+    const queue = asyncLib.queue<PipelineWork, ImportQueueResult | BootstrapResult>(async work => work.kind === 'refresh'
+        ? runIndexRefresh(work.source)
+        : processRequest(work.request, work.indexEpoch), 1);
 
     async function waitForIdle(): Promise<void> {
         if (!queue.idle()) {
@@ -478,14 +856,37 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
     }
 
     async function runIndexRefresh(source: string): Promise<BootstrapResult> {
-        const sync = await bootstrapSyncStoreFromGatekeeper(syncStore, gatekeeper, {
-            beginStoreMutation: () => beginStoreMutation(`refresh_${source}`),
-        });
-        if (sync.resetReason) {
-            pendingSyncRecords.clear();
-            terminalOperationCids.clear();
+        if (processingState === 'paused'
+            && (Date.now() < nextRecoveryProbeAt || !await processingIdle())) {
+            throw processingUnavailable();
         }
-        else if (pendingSyncRecords.size > 0) {
+        let sync: BootstrapResult;
+        for (;;) {
+            sync = await bootstrapSyncStoreFromGatekeeper(syncStore, gatekeeper, {
+                beginStoreMutation: () => beginStoreMutation(`refresh_${source}`),
+            });
+            indexEpoch = (await syncStore.loadSyncState(HYPR_INDEX_SYNC_STATE_KEYS.gatekeeperIndexEpoch)) ?? undefined;
+            invalidatedEpoch = undefined;
+            if (sync.resetReason) {
+                pendingSyncRecords.clear();
+                retryDelays.clear();
+                processRetryNeeded = false;
+                terminalOperationCids.clear();
+                break;
+            }
+            if (!processRetryNeeded) break;
+            try {
+                // A lost processing response may leave shared staged work after every requested ID is known.
+                await mergeBatch([], new Set<string>(), indexEpoch, undefined, source);
+            }
+            catch (error) {
+                const code = (error as { code?: string; error?: string } | null)?.code
+                    ?? (error as { error?: string } | null)?.error;
+                if (code === 'gatekeeper_index_epoch_changed') invalidatedEpoch = indexEpoch;
+                throw error;
+            }
+        }
+        if (pendingSyncRecords.size > 0) {
             try {
                 const pruned = await prunePersistedSyncRecords(
                     pendingSyncRecords,
@@ -501,24 +902,59 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
                 );
             }
         }
+        if (retryDelays.size > 0) {
+            try {
+                const ids = Array.from(retryDelays.keys());
+                let removed = 0;
+                for (let offset = 0; offset < ids.length; offset += RETRY_LOOKUP_LIMIT) {
+                    const rows = await syncStore.getByIds(ids.slice(offset, offset + RETRY_LOOKUP_LIMIT));
+                    for (const row of rows) {
+                        if (retryDelays.delete(row.id)) {
+                            removed += 1;
+                        }
+                    }
+                }
+                log.debug({ source, checked: ids.length, removed, remaining: retryDelays.size }, 'pruned persisted import delays');
+            }
+            catch (error) {
+                log.warn({ error, source, remaining: retryDelays.size }, 'failed to prune persisted import delays');
+            }
+        }
+        if (processingState === 'paused') {
+            processingState = 'ready';
+            log.info({ source, indexEpoch, eventsQueue: lastProcessingQueue }, 'Gatekeeper processing available after index refresh');
+        }
+        if (mirroredRecoveryGeneration < recoveryGeneration) {
+            mirroredRecoveryGeneration = recoveryGeneration;
+            return { ...sync, processingRecoveryGeneration: recoveryGeneration };
+        }
         return sync;
     }
 
     return {
+        get indexEpoch(): string | undefined {
+            return indexEpoch;
+        },
         get queued(): number {
             return queue.length();
         },
         get running(): number {
             return queue.running();
         },
+        get available(): boolean {
+            return processingState === 'ready';
+        },
+        get recovering(): boolean {
+            return processingState === 'recovering';
+        },
         enqueue(request, onComplete): Promise<ImportQueueResult> {
-            if (!accepting) {
-                const result = emptyResult(true);
+            if (!accepting || processingState === 'paused') {
+                const result = { ...emptyResult(true), dependencyUnavailable: processingState === 'paused' };
                 onComplete?.(result);
                 return Promise.resolve(result);
             }
             return new Promise((resolve, reject) => {
-                queue.push<ImportQueueResult>(request, (error, result) => {
+                queue.push<ImportQueueResult>({ kind: 'import', request, indexEpoch: request.indexEpoch ?? indexEpoch }, (error, result) => {
                     if (error || !result) {
                         reject(error ?? new Error('import queue completed without a result'));
                         return;
@@ -539,7 +975,12 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
                 return Promise.reject(new Error('import pipeline is shutting down'));
             }
 
-            const refresh = runIndexRefresh(source);
+            const refresh = new Promise<BootstrapResult>((resolve, reject) => {
+                queue.push<BootstrapResult>({ kind: 'refresh', source }, (error, result) => {
+                    if (error || !result) reject(error ?? new Error('index refresh completed without a result'));
+                    else resolve(result);
+                });
+            });
             activeIndexRefreshes.add(refresh);
             refresh.then(
                 () => activeIndexRefreshes.delete(refresh),
@@ -550,11 +991,14 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
         shutdown(): Promise<void> {
             if (!shutdownPromise) {
                 accepting = false;
+                recoveryAbort.abort();
                 shutdownPromise = (async () => {
                     await waitForIdle();
                     await Promise.allSettled([...activeIndexRefreshes]);
                     pendingSyncRecords.clear();
+                    retryDelays.clear();
                     terminalOperationCids.clear();
+                    retryDelays.clear();
                 })();
             }
             return shutdownPromise;
