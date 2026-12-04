@@ -1594,6 +1594,9 @@ describe('hyperswarm mediator protocol characterization', () => {
             type: 'neg_close',
             sessionId: 'retry-before-deadline',
         }));
+        expect(protocolNode.node.run(
+            () => protocolNode.node.mediator.__test.getSyncStatsSnapshot(),
+        )).toMatchObject({ negentropy: { sessionsFailed: 0 } });
     });
 
     it('rejects a same-session open that conflicts with the local initiator role', async () => {
@@ -3889,7 +3892,7 @@ describe('hyperswarm mediator protocol characterization', () => {
         )).toMatchObject({
             negentropy: {
                 sessionsCompleted: 0,
-                sessionsFailed: 1,
+                sessionsFailed: 0,
             },
         });
     });

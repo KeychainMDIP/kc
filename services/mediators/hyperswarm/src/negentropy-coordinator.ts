@@ -484,7 +484,9 @@ export function createNegentropyCoordinator(options: NegentropyCoordinatorOption
             }
             else {
                 conn.negentropySynced = false;
-                options.syncStats.negentropySessionsFailed += 1;
+                if (outcome !== 'busy' && reason !== 'incomplete') {
+                    options.syncStats.negentropySessionsFailed += 1;
+                }
             }
         }
 

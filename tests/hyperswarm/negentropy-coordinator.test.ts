@@ -1263,11 +1263,12 @@ describe('Negentropy coordinator', () => {
             },
         };
         const sendToPeer = jest.fn<Parameters<typeof createNegentropyCoordinator>[0]['sendToPeer']>(() => true);
+        const syncStats = createMediatorSyncStats();
         const coordinator = createNegentropyCoordinator({
             maxRecordsPerWindow: 16, maxRoundsPerSession: 8, maxIdsPerRequest: 1_000,
             maxIdsPerLookup: 1_000, maxOpsPerPush: 300, maxBytesPerPush: 512 * 1024,
             idleTimeoutMs: 120_000, repairIntervalMs: 60_000,
-            syncStore: store, importPipeline, syncStats: createMediatorSyncStats(),
+            syncStore: store, importPipeline, syncStats,
             cipher: new CipherNode(), bulkReads: createBulkWorkScheduler(2),
             operationPages: createOperationPageBudget(5, 5 * 512 * 1024),
             getConnection: key => key === peerKey ? connection : undefined,
@@ -1303,6 +1304,11 @@ describe('Negentropy coordinator', () => {
             expect(sendToPeer.mock.calls.filter(([, message]) => message.type === 'ops_req')).toHaveLength(requestsBefore);
             expect(sendToPeer.mock.calls.at(-1)?.[1]).toMatchObject({
                 type: 'neg_close', outcome: 'incomplete',
+            });
+            expect(syncStats).toMatchObject({
+                negentropySessionsClosed: 1,
+                negentropySessionsCompleted: 0,
+                negentropySessionsFailed: 0,
             });
 
             delayed.delete(pendingId);
