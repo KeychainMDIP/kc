@@ -382,6 +382,7 @@ export function createOrderedCatchupCoordinator(
                 name: session.peerKey,
                 data: batch,
                 indexEpoch: session.indexEpoch,
+                terminalizeForkDescendants: true,
                 cancelled: () => session.importsAborted,
             },
             imported => {

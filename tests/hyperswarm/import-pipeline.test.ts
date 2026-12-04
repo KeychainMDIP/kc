@@ -97,6 +97,41 @@ async function makeTerminalChain(): Promise<{ root: Operation; child: Operation 
     };
 }
 
+async function makeForkChain(): Promise<{ root: Operation; child: Operation; grandchild: Operation }> {
+    const cipher = new CipherNode();
+    const did = 'did:test:fork';
+    const signed = '2026-08-01T12:00:00.000Z';
+    const sign = (unsigned: Omit<Operation, 'signature'>, time: string): Operation => ({
+        ...unsigned,
+        signature: {
+            signed: time,
+            hash: cipher.hashJSON(unsigned),
+            value: 'signature',
+        },
+    });
+    const root = sign({
+        type: 'update',
+        did,
+        previd: did.slice('did:test:'.length),
+        doc: { didDocumentData: { version: 1 } },
+    }, signed);
+    const rootCid = await generateCID(JSON.parse(cipher.canonicalizeJSON(root)));
+    const child = sign({
+        type: 'update',
+        did,
+        previd: rootCid,
+        doc: { didDocumentData: { version: 2 } },
+    }, '2026-08-01T12:01:00.000Z');
+    const childCid = await generateCID(JSON.parse(cipher.canonicalizeJSON(child)));
+    const grandchild = sign({
+        type: 'update',
+        did,
+        previd: childCid,
+        doc: { didDocumentData: { version: 3 } },
+    }, '2026-08-01T12:02:00.000Z');
+    return { root, child, grandchild };
+}
+
 function makeValidOperation(index: number): Operation {
     const cipher = new CipherNode();
     const unsigned = {
@@ -478,6 +513,44 @@ describe('import pipeline', () => {
             });
         expect((await store.getByIds([rejected.signature!.hash]))[0].syncOrder)
             .toBe(Number.MAX_SAFE_INTEGER);
+        await pipeline.shutdown();
+    });
+
+    it('terminally stores pending descendants of a rejected fork root in the same remote page', async () => {
+        const { root, child, grandchild } = await makeForkChain();
+        const operations = [grandchild, child, root];
+        const ids = operations.map(item => item.signature!.hash);
+        const store = new InMemoryOperationSyncStore();
+        const pipeline = createPipeline(jest.fn(async () => true), store, {
+            importBatch: jest.fn(async () => ({
+                queued: operations.length, processed: 0, rejected: 0, total: operations.length,
+                rejectedIndices: [], capacityDeferredIndices: [], processedIndices: [],
+            })),
+            processEvents: jest.fn(async () => ({
+                added: 0, merged: 0, rejected: 1, pending: 2,
+                rejectedOperations: [root],
+                hasMore: false,
+            })),
+        });
+
+        await expect(pipeline.enqueue({
+            kind: 'remote',
+            name: 'peer-a',
+            data: operations,
+            terminalizeForkDescendants: true,
+        }))
+            .resolves.toMatchObject({
+                persistedIds: expect.arrayContaining(ids),
+                pendingIds: [],
+                portableTerminalOperations: expect.arrayContaining(operations),
+                retryable: false,
+            });
+        expect((await store.getByIds(ids)).every(row => row.syncOrder === Number.MAX_SAFE_INTEGER)).toBe(true);
+        expect(pipeline.filterRetryDelayedIds(ids)).toEqual({
+            eligibleIds: ids,
+            pendingIds: [],
+            capacityDeferredIds: [],
+        });
         await pipeline.shutdown();
     });
 

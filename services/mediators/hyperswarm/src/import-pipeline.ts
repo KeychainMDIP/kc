@@ -82,6 +82,7 @@ interface RemoteImportRequest extends ImportRequestBase {
     kind: 'remote';
     node?: string;
     queueGossip?: boolean;
+    terminalizeForkDescendants?: boolean;
     cancelled?: () => boolean;
     onPersistedPage?: (page: PersistedOperationsPage) => Promise<void>;
 }
@@ -665,6 +666,7 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
         cancelled?: () => boolean,
         source = 'local_queue',
         onPersistedPage?: RemoteImportRequest['onPersistedPage'],
+        terminalizeForkDescendants = false,
     ): Promise<Omit<ImportQueueResult, 'knownIds'>> {
         const persistedIds = new Set<string>();
         const pendingIds = new Set<string>();
@@ -852,6 +854,26 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
             }
         }
 
+        if (terminalizeForkDescendants && pendingIds.size > 0) {
+            const terminal = await collectTerminalOperations(batch.filter(operation => {
+                const id = getVerifiedOperationId(operation);
+                return id !== undefined && pendingIds.has(id);
+            }));
+            if (terminal.length > 0) {
+                const terminalPersisted = await persistProcessedOperations(
+                    [],
+                    terminal,
+                    'mergeBatch_terminal_unresolved',
+                );
+                await publishPersistedPage(terminalPersisted);
+                for (const id of terminalPersisted.persistedIds) {
+                    if (requestIds.has(id)) {
+                        persistedIds.add(id);
+                    }
+                }
+            }
+        }
+
         for (const id of persistedIds) {
             pendingIds.delete(id);
             capacityDeferredIds.delete(id);
@@ -875,6 +897,7 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
     async function mergeWithRetryDelays(
         batch: Operation[], expectedIndexEpoch?: string, cancelled?: () => boolean, source = 'local_queue',
         onPersistedPage?: RemoteImportRequest['onPersistedPage'],
+        terminalizeForkDescendants = false,
     ): Promise<Omit<ImportQueueResult, 'knownIds'>> {
         const delayed = filterRetryDelayedOperations(batch);
         if (delayed.operations.length === 0) {
@@ -892,6 +915,7 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
         const requestIds = new Set(batch.map(getVerifiedOperationId).filter((id): id is string => !!id));
         const merged = await mergeBatch(
             delayed.operations, requestIds, expectedIndexEpoch, cancelled, source, onPersistedPage,
+            terminalizeForkDescendants,
         );
         const persistedIds = new Set(merged.persistedIds);
         return {
@@ -1057,6 +1081,7 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
             );
             const merged = await mergeWithRetryDelays(
                 filtered.operations, expectedIndexEpoch, request.cancelled, request.name, request.onPersistedPage,
+                request.terminalizeForkDescendants,
             );
             result.persistedIds = merged.persistedIds;
             result.pendingIds = merged.pendingIds;

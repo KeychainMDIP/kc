@@ -824,7 +824,6 @@ describe('hyperswarm mediator behavior', () => {
         driver = await createMediatorDriver({
             operationsA,
             operationsB,
-            negentropyIntervalSeconds: 1,
             syncOrderByIdA: new Map(operationsA.map((operation, index) => [
                 operation.signature!.hash,
                 index + 1,
@@ -840,25 +839,6 @@ describe('hyperswarm mediator behavior', () => {
         };
 
         await driver.startSync();
-        await driver.driveUntilQuiescent({
-            a: {
-                gatekeeper: idsA,
-                store: operationIds([...operationsA, fixtures.branchB]),
-            },
-            b: {
-                gatekeeper: idsB,
-                store: operationIds([...operationsB, fixtures.branchA]),
-            },
-        }, { timeoutMs: 10_000 });
-        expect(decodeWire(driver.transport)).toContainEqual(expect.objectContaining({
-            body: expect.objectContaining({ type: 'neg_close', outcome: 'incomplete' }),
-        }));
-
-        await new Promise(resolve => setTimeout(resolve, 1_100));
-        const peerKeyA = driver.nodeA.publicKey.toString('hex');
-        const peerKeyB = driver.nodeB.publicKey.toString('hex');
-        await driver.nodeA.run(() => driver!.nodeA.mediator.__test.maybeStartPeerSync(peerKeyB, 'periodic'));
-        await driver.nodeB.run(() => driver!.nodeB.mediator.__test.maybeStartPeerSync(peerKeyA, 'periodic'));
         await driver.driveUntilQuiescent(expected, { timeoutMs: 10_000 });
 
         expect(await gatekeeperIds(driver.nodeA.gatekeeper)).toStrictEqual(idsA);
