@@ -204,14 +204,7 @@ let serverReady = false;
  *                 ready:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/ready', async (req, res) => {
     try {
@@ -239,14 +232,7 @@ v1router.get('/ready', async (req, res) => {
  *                   items:
  *                     type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/registries', async (req, res) => {
     try {
@@ -273,14 +259,7 @@ v1router.get('/registries', async (req, res) => {
  *                 wallet:
  *                   $ref: '#/components/schemas/Wallet'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/wallet', async (req, res) => {
     try {
@@ -326,19 +305,9 @@ v1router.get('/wallet', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.put('/wallet', async (req, res) => {
     try {
@@ -383,14 +352,7 @@ v1router.put('/wallet', async (req, res) => {
  *                 wallet:
  *                   $ref: '#/components/schemas/Wallet'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/wallet/new', async (req, res) => {
     try {
@@ -419,14 +381,7 @@ v1router.post('/wallet/new', async (req, res) => {
  *                   type: string
  *                   description: The DID associated with the wallet backup.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/wallet/backup', async (req, res) => {
     try {
@@ -462,14 +417,7 @@ v1router.post('/wallet/backup', async (req, res) => {
  *                 wallet:
  *                   $ref: '#/components/schemas/Wallet'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/wallet/recover', async (req, res) => {
     try {
@@ -506,14 +454,7 @@ v1router.post('/wallet/recover', async (req, res) => {
  *                       type: integer
  *                       description: Number of IDs found deleted or deactivated.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/wallet/check', async (req, res) => {
     try {
@@ -549,14 +490,7 @@ v1router.post('/wallet/check', async (req, res) => {
  *                     namesRemoved:
  *                       type: integer
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/wallet/fix', async (req, res) => {
     try {
@@ -584,14 +518,7 @@ v1router.post('/wallet/fix', async (req, res) => {
  *                 mnemonic:
  *                   type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/wallet/mnemonic', async (req, res) => {
     try {
@@ -621,14 +548,7 @@ v1router.get('/wallet/mnemonic', async (req, res) => {
  *                 wallet:
  *                   $ref: '#/components/schemas/EncryptedWallet'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/export/wallet/encrypted', async (req, res) => {
     try {
@@ -796,28 +716,19 @@ v1router.get('/export/wallet/encrypted', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       404:
  *         description: DID not found or cannot be resolved.
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
  *         description: Internal Server Error.
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.get('/did/:id', async (req, res) => {
     try {
@@ -858,14 +769,7 @@ v1router.get('/did/:id', async (req, res) => {
  *                   type: boolean
  *                   description: true if the DID was successfully revoked, otherwise false.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.delete('/did/:id', async (req, res) => {
     try {
@@ -892,14 +796,7 @@ v1router.delete('/did/:id', async (req, res) => {
  *                 current:
  *                   type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/ids/current', async (req, res) => {
     try {
@@ -942,10 +839,7 @@ v1router.get('/ids/current', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.put('/ids/current', async (req, res) => {
     try {
@@ -975,14 +869,7 @@ v1router.put('/ids/current', async (req, res) => {
  *                   items:
  *                     type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/ids', async (req, res) => {
     try {
@@ -1027,14 +914,7 @@ v1router.get('/ids', async (req, res) => {
  *                   type: string
  *                   description: A DID string identifying the new ID.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/ids', async (req, res) => {
     try {
@@ -1074,19 +954,9 @@ v1router.post('/ids', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/ids/:id', async (req, res) => {
     try {
@@ -1124,10 +994,7 @@ v1router.get('/ids/:id', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.delete('/ids/:id', async (req, res) => {
     try {
@@ -1177,10 +1044,7 @@ v1router.delete('/ids/:id', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/ids/:id/rename', async (req, res) => {
     try {
@@ -1219,10 +1083,7 @@ v1router.post('/ids/:id/rename', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/ids/:id/backup', async (req, res) => {
     try {
@@ -1260,19 +1121,13 @@ v1router.post('/ids/:id/backup', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
  *         description: Other error when recovering the ID.
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/ids/:id/recover', async (req, res) => {
     try {
@@ -1307,14 +1162,7 @@ v1router.post('/ids/:id/recover', async (req, res) => {
  *                     type: string
  *                   description: An object where each key is a name, and each value is the associated DID.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/names', async (req, res) => {
     try {
@@ -1357,14 +1205,7 @@ v1router.get('/names', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/names', async (req, res) => {
     try {
@@ -1404,10 +1245,7 @@ v1router.post('/names', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.get('/names/:name', async (req, res) => {
     try {
@@ -1445,10 +1283,7 @@ v1router.get('/names/:name', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.delete('/names/:name', async (req, res) => {
     try {
@@ -1499,19 +1334,9 @@ v1router.delete('/names/:name', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/challenge', async (req, res) => {
     try {
@@ -1586,19 +1411,9 @@ v1router.post('/challenge', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/response', async (req, res) => {
     try {
@@ -1690,19 +1505,9 @@ v1router.post('/response', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/response/verify', async (req, res) => {
     try {
@@ -1765,10 +1570,7 @@ v1router.post('/response/verify', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/response/receipts', async (req, res) => {
     try {
@@ -1805,14 +1607,7 @@ v1router.post('/response/receipts', async (req, res) => {
  *                   items:
  *                     type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/groups', async (req, res) => {
     try {
@@ -1883,14 +1678,7 @@ v1router.get('/groups', async (req, res) => {
  *                 did:
  *                   type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/groups', async (req, res) => {
     try {
@@ -1937,19 +1725,9 @@ v1router.post('/groups', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/groups/:name', async (req, res) => {
     try {
@@ -1996,14 +1774,7 @@ v1router.get('/groups/:name', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/groups/:name/add', async (req, res) => {
     try {
@@ -2050,14 +1821,7 @@ v1router.post('/groups/:name/add', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/groups/:name/remove', async (req, res) => {
     try {
@@ -2107,10 +1871,7 @@ v1router.post('/groups/:name/remove', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/groups/:name/test', async (req, res) => {
     try {
@@ -2147,14 +1908,7 @@ v1router.post('/groups/:name/test', async (req, res) => {
  *                   items:
  *                     type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/schemas', async (req, res) => {
     try {
@@ -2203,14 +1957,7 @@ v1router.get('/schemas', async (req, res) => {
  *                 did:
  *                   type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/schemas', async (req, res) => {
     try {
@@ -2250,19 +1997,9 @@ v1router.post('/schemas', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/schemas/:id', async (req, res) => {
     try {
@@ -2309,14 +2046,7 @@ v1router.get('/schemas/:id', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.put('/schemas/:id', async (req, res) => {
     try {
@@ -2366,10 +2096,7 @@ v1router.put('/schemas/:id', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/schemas/:id/test', async (req, res) => {
     try {
@@ -2415,10 +2142,7 @@ v1router.post('/schemas/:id/test', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/agents/:id/test', async (req, res) => {
     try {
@@ -2478,10 +2202,7 @@ v1router.post('/agents/:id/test', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/credentials/bind', async (req, res) => {
     try {
@@ -2520,14 +2241,7 @@ v1router.post('/credentials/bind', async (req, res) => {
  *       400:
  *         description: Invalid holder query parameter.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/credentials/held', async (req, res) => {
     try {
@@ -2571,10 +2285,7 @@ v1router.get('/credentials/held', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/credentials/held', async (req, res) => {
     try {
@@ -2610,14 +2321,7 @@ v1router.post('/credentials/held', async (req, res) => {
  *                   type: object
  *                   description: The credential contents (VC).
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/credentials/held/:did', async (req, res) => {
     try {
@@ -2655,10 +2359,7 @@ v1router.get('/credentials/held/:did', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.delete('/credentials/held/:did', async (req, res) => {
     try {
@@ -2712,10 +2413,7 @@ v1router.delete('/credentials/held/:did', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/credentials/held/:did/publish', async (req, res) => {
     try {
@@ -2763,10 +2461,7 @@ v1router.post('/credentials/held/:did/publish', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/credentials/held/:did/unpublish', async (req, res) => {
     try {
@@ -2805,14 +2500,7 @@ v1router.post('/credentials/held/:did/unpublish', async (req, res) => {
  *       400:
  *         description: Invalid issuer query parameter.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/credentials/issued', async (req, res) => {
     try {
@@ -2888,10 +2576,7 @@ v1router.get('/credentials/issued', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/credentials/issued', async (req, res) => {
     try {
@@ -2927,14 +2612,7 @@ v1router.post('/credentials/issued', async (req, res) => {
  *                   type: object
  *                   description: The credential data.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 // eslint-disable-next-line
 v1router.get('/credentials/issued/:did', async (req, res) => {
@@ -2995,14 +2673,7 @@ v1router.get('/credentials/issued/:did', async (req, res) => {
  *                   nullable: true
  *                   description: The DID of the notice created to deliver the credential, or null if the credential doesn't exist.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/credentials/issued/:did/send', async (req, res) => {
     try {
@@ -3053,10 +2724,7 @@ v1router.post('/credentials/issued/:did/send', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/credentials/issued/:did', async (req, res) => {
     try {
@@ -3096,10 +2764,7 @@ v1router.post('/credentials/issued/:did', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.delete('/credentials/issued/:did', async (req, res) => {
     try {
@@ -3134,14 +2799,7 @@ v1router.delete('/credentials/issued/:did', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/keys/rotate', async (req, res) => {
     try {
@@ -3215,10 +2873,7 @@ v1router.post('/keys/rotate', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/keys/encrypt/message', async (req, res) => {
     try {
@@ -3263,10 +2918,7 @@ v1router.post('/keys/encrypt/message', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/keys/decrypt/message', async (req, res) => {
     try {
@@ -3333,10 +2985,7 @@ v1router.post('/keys/decrypt/message', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/keys/encrypt/json', async (req, res) => {
     try {
@@ -3381,10 +3030,7 @@ v1router.post('/keys/encrypt/json', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/keys/decrypt/json', async (req, res) => {
     try {
@@ -3428,10 +3074,7 @@ v1router.post('/keys/decrypt/json', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/keys/sign', async (req, res) => {
     try {
@@ -3475,10 +3118,7 @@ v1router.post('/keys/sign', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/keys/verify', async (req, res) => {
     try {
@@ -3520,10 +3160,7 @@ v1router.post('/keys/verify', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/schemas/:id/template', async (req, res) => {
     try {
@@ -3582,10 +3219,7 @@ v1router.post('/schemas/:id/template', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/assets', async (req, res) => {
     try {
@@ -3624,14 +3258,7 @@ v1router.post('/assets', async (req, res) => {
  *       400:
  *         description: Invalid owner query parameter.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/assets', async (req, res) => {
     try {
@@ -3697,19 +3324,13 @@ v1router.get('/assets', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  *       404:
  *         description: Asset not found or is deactivated.
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.get('/assets/:id', async (req, res) => {
     try {
@@ -3758,14 +3379,7 @@ v1router.get('/assets/:id', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.put('/assets/:id', async (req, res) => {
     try {
@@ -3815,14 +3429,7 @@ v1router.put('/assets/:id', async (req, res) => {
  *                   type: boolean
  *                   description: true if the transfer was successful, otherwise `false`.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/assets/:id/transfer', async (req, res) => {
     try {
@@ -3879,14 +3486,7 @@ v1router.post('/assets/:id/transfer', async (req, res) => {
  *                   type: string
  *                   description: The DID of the cloned asset.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/assets/:id/clone', async (req, res) => {
     try {
@@ -3930,14 +3530,7 @@ v1router.post('/assets/:id/clone', async (req, res) => {
  *                       type: string
  *                       format: date-time
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/templates/poll', async (req, res) => {
     try {
@@ -3973,14 +3566,7 @@ v1router.get('/templates/poll', async (req, res) => {
  *                   items:
  *                     type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/polls', async (req, res) => {
     try {
@@ -4082,14 +3668,7 @@ v1router.get('/polls', async (req, res) => {
  *                 did:
  *                   type: string
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/polls', async (req, res) => {
     try {
@@ -4129,10 +3708,7 @@ v1router.post('/polls', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.get('/polls/:poll', async (req, res) => {
     try {
@@ -4171,10 +3747,7 @@ v1router.get('/polls/:poll', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.get('/polls/:poll/test', async (req, res) => {
     try {
@@ -4209,14 +3782,7 @@ v1router.get('/polls/:poll/test', async (req, res) => {
  *                   type: object
  *                   description: Contains information about eligibility, results, etc.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/polls/:poll/view', async (req, res) => {
     try {
@@ -4299,10 +3865,7 @@ v1router.get('/polls/:poll/view', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/polls/:poll/vote', async (req, res) => {
     try {
@@ -4342,14 +3905,7 @@ v1router.post('/polls/:poll/vote', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.put('/polls/update', async (req, res) => {
     try {
@@ -4400,14 +3956,7 @@ v1router.put('/polls/update', async (req, res) => {
  *                   type: object
  *                   description: Typically the updated poll object or success indication.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/polls/:poll/publish', async (req, res) => {
     try {
@@ -4453,10 +4002,7 @@ v1router.post('/polls/:poll/publish', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 v1router.post('/polls/:poll/unpublish', async (req, res) => {
     try {
@@ -5470,14 +5016,7 @@ v1router.get('/groupVaults/:id/items/:name', async (req, res) => {
  *                     type: object
  *                   description: An object where each key is a Dmail DID, and each value is the associated Dmail item.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.get('/dmail', async (req, res) => {
     try {
@@ -5523,14 +5062,7 @@ v1router.get('/dmail', async (req, res) => {
  *                   type: string
  *                   description: The DID representing the new Dmail message.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/dmail', async (req, res) => {
     try {
@@ -5568,14 +5100,7 @@ v1router.post('/dmail', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/dmail/import', async (req, res) => {
     try {
@@ -5615,10 +5140,7 @@ v1router.post('/dmail/import', async (req, res) => {
  *         content:
  *           application/json:
  *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *               $ref: '#/components/schemas/Error'
  */
 // eslint-disable-next-line
 v1router.get('/dmail/:id', async (req, res) => {
@@ -5663,14 +5185,7 @@ v1router.get('/dmail/:id', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.put('/dmail/:id', async (req, res) => {
     try {
@@ -5705,14 +5220,7 @@ v1router.put('/dmail/:id', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.delete('/dmail/:id', async (req, res) => {
     try {
@@ -5747,14 +5255,7 @@ v1router.delete('/dmail/:id', async (req, res) => {
  *                   type: string
  *                   description: The DID of the notice created for this sent Dmail.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/dmail/:id/send', async (req, res) => {
     try {
@@ -5804,14 +5305,7 @@ v1router.post('/dmail/:id/send', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/dmail/:id/file', async (req, res) => {
     try {
@@ -6056,14 +5550,7 @@ v1router.get('/dmail/:id/attachments/:name', async (req, res) => {
  *                   type: string
  *                   description: The DID representing the new notice.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/notices', async (req, res) => {
     try {
@@ -6112,14 +5599,7 @@ v1router.post('/notices', async (req, res) => {
  *                 ok:
  *                   type: boolean
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.put('/notices/:id', async (req, res) => {
     try {
@@ -6149,14 +5629,7 @@ v1router.put('/notices/:id', async (req, res) => {
  *                   type: boolean
  *                   description: true if the refresh was successful, otherwise false.
  *       500:
- *         description: Internal server error.
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 error:
- *                   type: string
+ *         $ref: '#/components/responses/InternalServerError'
  */
 v1router.post('/notices/refresh', async (req, res) => {
     try {
