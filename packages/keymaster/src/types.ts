@@ -1,3 +1,4 @@
+import type { WaitUntilReadyOptions as ReadinessOptions } from '@mdip/common/utils';
 import { Cipher, EcdsaJwkPublic } from '@mdip/cipher/types';
 import {
     GatekeeperInterface,
@@ -330,16 +331,11 @@ export interface PossiblySigned {
     signature?: Signature;
 }
 
-export interface RestClientOptions {
+export interface RestClientOptions extends ReadinessOptions {
     url?: string;
     console?: any;
-    signal?: AbortSignal;
     timeoutMs?: number;
     waitUntilReady?: boolean;
-    intervalSeconds?: number;
-    chatty?: boolean;
-    becomeChattyAfter?: number;
-    maxRetries?: number;
 }
 
 export interface KeymasterClientOptions extends RestClientOptions {
@@ -348,12 +344,7 @@ export interface KeymasterClientOptions extends RestClientOptions {
 export interface SearchClientOptions extends RestClientOptions {
 }
 
-export interface WaitUntilReadyOptions {
-    signal?: AbortSignal;
-    intervalSeconds?: number;
-    chatty?: boolean;
-    becomeChattyAfter?: number;
-    maxRetries?: number;
+export interface WaitUntilReadyOptions extends ReadinessOptions {
 }
 
 export interface DmailMessage {

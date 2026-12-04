@@ -1,6 +1,5 @@
 import { EventEmitter } from 'events';
 import { Server } from 'http';
-import { BlockList } from 'net';
 import { jest } from '@jest/globals';
 import type { GatekeeperDb, IndexExportResponse } from '@mdip/gatekeeper/types';
 
@@ -116,69 +115,6 @@ describe('gatekeeper server helpers', () => {
         expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining(' - 19'));
         expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining('GET /ready 500'));
         expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining(' - -'));
-    });
-
-    it('normalizes and classifies IP addresses', () => {
-        expect(helpers.normalizeIp('::1')).toBe('127.0.0.1');
-        expect(helpers.normalizeIp('::ffff:192.168.1.10')).toBe('192.168.1.10');
-        expect(helpers.normalizeIp('fe80::1%eth0')).toBe('fe80::1');
-        expect(helpers.detectIpFamily('127.0.0.1')).toBe('ipv4');
-        expect(helpers.detectIpFamily('2001:db8::1')).toBe('ipv6');
-        expect(helpers.detectIpFamily('not-an-ip')).toBeNull();
-    });
-
-    it('builds a whitelist block list and checks request candidates', () => {
-        const blockList = helpers.createWhitelistBlockList([
-            '127.0.0.1',
-            '192.168.0.0/16',
-            '2001:db8::/32',
-            'not-an-ip',
-            '10.0.0.0/not-a-prefix',
-            '10.0.0.0/99',
-        ]);
-
-        expect(helpers.isRateLimitWhitelistedRequest({
-            ip: '127.0.0.1',
-            socket: {},
-        } as never, blockList)).toBe(true);
-        expect(helpers.isRateLimitWhitelistedRequest({
-            ip: '',
-            socket: { remoteAddress: '::ffff:192.168.1.10' },
-        } as never, blockList)).toBe(true);
-        expect(helpers.isRateLimitWhitelistedRequest({
-            socket: { remoteAddress: '2001:db8::1' },
-        } as never, blockList)).toBe(true);
-        expect(helpers.isRateLimitWhitelistedRequest({
-            ip: '203.0.113.10',
-            socket: { remoteAddress: 'not-an-ip' },
-        } as never, blockList)).toBe(false);
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            "Ignoring invalid rate limit whitelist entry: 'not-an-ip'"
-        );
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            "Ignoring invalid rate limit CIDR entry: '10.0.0.0/not-a-prefix'"
-        );
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            "Ignoring invalid rate limit CIDR entry: '10.0.0.0/99'"
-        );
-    });
-
-    it('ignores whitelist addresses rejected by the native block list', () => {
-        const addAddress = jest.spyOn(BlockList.prototype, 'addAddress')
-            .mockImplementationOnce(() => {
-                throw new Error('native rejection');
-            });
-
-        try {
-            helpers.createWhitelistBlockList(['127.0.0.1']);
-        }
-        finally {
-            addAddress.mockRestore();
-        }
-
-        expect(mockLogger.warn).toHaveBeenCalledWith(
-            "Ignoring invalid rate limit whitelist entry: '127.0.0.1'"
-        );
     });
 
     it('matches exact and nested rate-limit skip paths without query strings', () => {

@@ -12,6 +12,7 @@ const config = {
     input: {
         env: 'dist/esm/env.js',
         'index': 'dist/esm/index.js',
+        'rate-limit': 'dist/esm/rate-limit.js',
         utils: 'dist/esm/utils.js',
         errors: 'dist/esm/errors.js',
         logger: 'dist/esm/logger.js'

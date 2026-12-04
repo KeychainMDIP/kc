@@ -1,3 +1,4 @@
+import type { WaitUntilReadyOptions } from '@mdip/common/utils';
 import { EcdsaJwkPublic } from '@mdip/cipher/types';
 import { IPFSClient } from "@mdip/ipfs/types";
 
@@ -322,16 +323,11 @@ export interface ImportEventsResult {
     rejectedOperations?: Operation[];
 }
 
-export interface GatekeeperClientOptions {
+export interface GatekeeperClientOptions extends WaitUntilReadyOptions {
     url?: string;
     console?: typeof console;
-    signal?: AbortSignal;
     timeoutMs?: number;
     waitUntilReady?: boolean;
-    intervalSeconds?: number;
-    chatty?: boolean;
-    becomeChattyAfter?: number;
-    maxRetries?: number;
 }
 
 export interface GetStatusResult {

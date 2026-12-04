@@ -34,6 +34,7 @@ import {
     getDIDSuffix,
     hasSameDIDSuffix,
 } from "../shared/credential-manifest.js";
+import { formatTimestamp, parseNonNegativeInteger, parsePositiveInteger } from "../shared/utilities.js";
 
 const receiptTableSx = {
     tableLayout: "fixed",
@@ -69,36 +70,6 @@ interface AttesterUsageRow {
     requesterCount: number;
     firstUpdatedAt: string;
     lastUpdatedAt: string;
-}
-
-function parsePositiveInteger(value: string | null, fallback: number): number {
-    const parsed = Number.parseInt(value ?? "", 10);
-
-    if (Number.isInteger(parsed) && parsed > 0) {
-        return parsed;
-    }
-
-    return fallback;
-}
-
-function parseNonNegativeInteger(value: string | null, fallback: number): number {
-    const parsed = Number.parseInt(value ?? "", 10);
-
-    if (Number.isInteger(parsed) && parsed >= 0) {
-        return parsed;
-    }
-
-    return fallback;
-}
-
-function formatTimestamp(value: string): string {
-    const date = new Date(value);
-
-    if (Number.isNaN(date.getTime())) {
-        return value;
-    }
-
-    return `${date.toISOString().replace("T", " ").slice(0, 16)}Z`;
 }
 
 function compareText(a: string, b: string): number {

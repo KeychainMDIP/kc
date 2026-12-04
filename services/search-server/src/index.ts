@@ -1,3 +1,4 @@
+import { createWhitelistBlockList, isRateLimitWhitelistedRequest } from '@mdip/common/rate-limit';
 import express from "express";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
@@ -14,9 +15,7 @@ import { childLogger } from "@mdip/common/logger";
 import config from "./config.js";
 import { findDIDReadTarget } from './did-aliases.js';
 import {
-    createWhitelistBlockList,
     getSearchStatus,
-    isRateLimitWhitelistedRequest,
     parseIdentityListOptions,
     parseNonNegativeInteger,
     parseOptionalBoolean,
@@ -111,7 +110,7 @@ async function main(shutdown: Shutdown, resetDb = config.resetDb) {
         if (!initialized) return res.status(503).json({ ready: false, error: 'Search Server is initializing' });
         next();
     });
-    const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist);
+    const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist, log);
     const rateLimitWindowMs = config.rateLimitWindowValue * rateLimitWindowUnits[config.rateLimitWindowUnit];
 
     app.disable('x-powered-by');
