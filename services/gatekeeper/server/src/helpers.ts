@@ -9,6 +9,16 @@ import type {
 import { childLogger } from '@mdip/common/logger';
 
 const log = childLogger({ service: 'gatekeeper-server' });
+const EXPIRATION_RESET_ERROR = 'Expiration pass invalidated by database reset';
+
+function expirationPassWasReset(error: unknown): boolean {
+    let current = error;
+    while (current instanceof Error) {
+        if (current.message === EXPIRATION_RESET_ERROR) return true;
+        current = current.cause;
+    }
+    return false;
+}
 
 export async function runExpirationCleanup(
     collector: { collectExpiredDIDs(options?: CollectExpiredDIDsOptions): Promise<CollectExpiredDIDsResult> },
@@ -16,10 +26,13 @@ export async function runExpirationCleanup(
     continuation?: ExpirationContinuation,
 ): Promise<CollectExpiredDIDsResult> {
     const total: CollectExpiredDIDsResult = { examined: 0, expired: 0, deferred: 0, hasMore: !!continuation, continuation };
+    let resetRetried = false;
+    let pages = 0;
     // Bound each scheduled run as well as its pages so imports get time between cycles.
-    for (let page = 0; page < 50 && !shouldStop(); page += 1) {
+    while (pages < 50 && !shouldStop()) {
         try {
             const result = await collector.collectExpiredDIDs({ limit: 100, continuation: total.continuation });
+            pages += 1;
             total.examined += result.examined;
             total.expired += result.expired;
             total.deferred += result.deferred;
@@ -29,6 +42,13 @@ export async function runExpirationCleanup(
             if (!result.continuation) throw new Error('Expiration collector did not provide a continuation');
             await new Promise<void>(resolve => setImmediate(resolve));
         } catch (cause) {
+            if (!resetRetried && !shouldStop() && expirationPassWasReset(cause)) {
+                resetRetried = true;
+                Object.assign(total, {
+                    examined: 0, expired: 0, deferred: 0, hasMore: false, continuation: undefined,
+                });
+                continue;
+            }
             throw Object.assign(new Error('Expiration cleanup failed', { cause }), { progress: total });
         }
     }

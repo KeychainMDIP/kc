@@ -88,6 +88,34 @@ describe('gatekeeper server helpers', () => {
         });
     });
 
+    it('restarts a reset-invalidated expiration pass once from fresh state', async () => {
+        const reset = new Error('Expiration pass invalidated by database reset');
+        let calls = 0;
+        const collectExpiredDIDs = jest.fn(async () => {
+            calls += 1;
+            if (calls < 50) {
+                return { examined: 1, expired: 1, deferred: 0, hasMore: true, continuation: expirationPass };
+            }
+            if (calls === 50) {
+                throw new Error('Expiration collection interrupted', { cause: reset });
+            }
+            return { examined: 2, expired: 1, deferred: 1, hasMore: false };
+        });
+
+        await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false, expirationPass))
+            .resolves.toEqual({ examined: 2, expired: 1, deferred: 1, hasMore: false, continuation: undefined });
+        expect(collectExpiredDIDs).toHaveBeenNthCalledWith(51, { limit: 100, continuation: undefined });
+    });
+
+    it('does not loop when a restarted expiration pass is reset again', async () => {
+        const reset = new Error('Expiration pass invalidated by database reset');
+        const collectExpiredDIDs = jest.fn(async () => { throw reset; });
+
+        await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false, expirationPass))
+            .rejects.toMatchObject({ cause: reset });
+        expect(collectExpiredDIDs).toHaveBeenCalledTimes(2);
+    });
+
     it('rejects a non-progressing collector response instead of looping', async () => {
         const collectExpiredDIDs = jest.fn(async () => ({ examined: 0, expired: 0, deferred: 1, hasMore: true }));
         await expect(helpers.runExpirationCleanup({ collectExpiredDIDs }, () => false)).rejects.toThrow('Expiration cleanup failed');

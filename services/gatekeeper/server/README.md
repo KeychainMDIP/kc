@@ -54,6 +54,8 @@ calculate statistics, or run a signature audit. Each run handles at most 50
 pages of 100 candidate examinations, yielding between pages and preserving
 unfinished work for the next cycle. A large history can still make an individual
 candidate expensive. The work budget is not a hard time deadline.
+If a database reset invalidates an active cleanup pass, the scheduler discards
+its stale continuation and immediately restarts within the current page budget.
 
 The lifecycle index is maintained atomically with history changes on every
 supported adapter. Existing databases receive a one-time backfill during
