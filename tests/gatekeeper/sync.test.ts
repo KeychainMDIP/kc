@@ -323,7 +323,7 @@ describe('exportDIDs', () => {
         const agentDID = await gatekeeper.createDID(agentOp);
 
         for (let i = 0; i < 5; i++) {
-            const assetOp = await helper.createAssetOp(agentDID, keypair);
+            const assetOp = await helper.createAssetOp(agentDID, keypair, { data: i });
             await gatekeeper.createDID(assetOp);
         }
 
@@ -529,7 +529,7 @@ describe('exportBatch', () => {
         const agentDID = await gatekeeper.createDID(agentOp);
 
         for (let i = 0; i < 5; i++) {
-            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'hyperswarm' });
+            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'hyperswarm', data: i });
             await gatekeeper.createDID(assetOp);
         }
 
@@ -1289,10 +1289,10 @@ describe('processEvents', () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair, { registry: 'hyperswarm' }));
         const assetA = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'a' })
         );
         const assetB = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'b' })
         );
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
@@ -1318,13 +1318,13 @@ describe('processEvents', () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair, { registry: 'hyperswarm' }));
         const assetA = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'a' })
         );
         const assetB = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'b' })
         );
         const assetC = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'c' })
         );
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
@@ -1365,13 +1365,13 @@ describe('processEvents', () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair, { registry: 'hyperswarm' }));
         const assetA = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'a' })
         );
         const assetB = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'b' })
         );
         const assetC = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'c' })
         );
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
@@ -3320,7 +3320,7 @@ describe('getDids', () => {
         const batch = [];
 
         for (let i = 0; i < 10; i++) {
-            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'TFTC' });
+            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'TFTC', data: i });
             const assetDID = await gatekeeper.createDID(assetOp);
             const update = await gatekeeper.resolveDID(assetDID);
             update.didDocumentData = { mock: i + 1 };
@@ -3361,7 +3361,7 @@ describe('getDids', () => {
         const batch = [];
 
         for (let i = 0; i < 10; i++) {
-            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'TFTC' });
+            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'TFTC', data: i });
             const assetDID = await gatekeeper.createDID(assetOp);
             const update = await gatekeeper.resolveDID(assetDID);
             update.didDocumentData = { mock: i + 1 };
@@ -3402,7 +3402,7 @@ describe('getDids', () => {
         const batch = [];
 
         for (let i = 0; i < 10; i++) {
-            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'TFTC' });
+            const assetOp = await helper.createAssetOp(agentDID, keypair, { registry: 'TFTC', data: i });
             const assetDID = await gatekeeper.createDID(assetOp);
             const update = await gatekeeper.resolveDID(assetDID);
             update.didDocumentData = { mock: i + 1 };
@@ -3445,7 +3445,7 @@ describe('getDids', () => {
         const expected = [];
 
         for (let i = 0; i < 10; i++) {
-            const assetOp = await helper.createAssetOp(agentDID, keypair);
+            const assetOp = await helper.createAssetOp(agentDID, keypair, { data: i });
             const assetDID = await gatekeeper.createDID(assetOp);
             dids.push(assetDID);
 

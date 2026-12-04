@@ -828,8 +828,8 @@ describe('updateDID', () => {
     it('should reject cyclic asset controller chains', async () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair));
-        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
-        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
+        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'a' }));
+        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'b' }));
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
         assetADoc.didDocument!.controller = assetB;
@@ -864,10 +864,10 @@ describe('updateDID', () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair, { registry: 'hyperswarm' }));
         const assetA = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'a' })
         );
         const assetB = await gatekeeper.createDID(
-            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm' })
+            await helper.createAssetOp(agent, keypair, { registry: 'hyperswarm', data: 'b' })
         );
         const creates = (await gatekeeper.exportDIDs([agent, assetA, assetB]))
             .flat()
@@ -888,8 +888,8 @@ describe('updateDID', () => {
     it('should reject a cycle created with a backdated signature', async () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair));
-        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
-        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
+        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'a' }));
+        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'b' }));
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
         assetADoc.didDocument!.controller = assetB;
@@ -914,8 +914,8 @@ describe('updateDID', () => {
     it('should serialize concurrent controller changes', async () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair));
-        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
-        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
+        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'a' }));
+        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'b' }));
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
         assetADoc.didDocument!.controller = assetB;
@@ -958,8 +958,8 @@ describe('updateDID', () => {
     it('should detect a legacy controller cycle when document IDs are missing', async () => {
         const keypair = cipher.generateRandomJwk();
         const agent = await gatekeeper.createDID(await helper.createAgentOp(keypair));
-        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
-        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair));
+        const assetA = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'a' }));
+        const assetB = await gatekeeper.createDID(await helper.createAssetOp(agent, keypair, { data: 'b' }));
 
         const assetADoc = await gatekeeper.resolveDID(assetA);
         delete assetADoc.didDocument!.id;
