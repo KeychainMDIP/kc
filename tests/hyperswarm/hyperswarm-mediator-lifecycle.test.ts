@@ -1603,6 +1603,141 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         expect(resetClose?.sequence).toBeLessThan(replacementOpen!.sequence);
     });
 
+    it('fences an in-flight Negentropy import before ordered catch-up after a live reset', async () => {
+        const [operation] = await makeOperations(1);
+        const operationId = operation.signature!.hash;
+        const running = await createRunningNode({ keyByte: 0x11 });
+        const adapter = await NegentropyAdapter.create({
+            syncStore: running.store,
+            deferInitialBuild: true,
+        });
+        const createEngine = adapter.createEngineForSnapshot.bind(adapter);
+        jest.spyOn(adapter, 'createEngineForSnapshot').mockImplementationOnce(snapshot => {
+            const engine = createEngine(snapshot);
+            jest.spyOn(engine, 'reconcile').mockResolvedValueOnce({
+                nextMsg: null,
+                haveIds: [],
+                needIds: [operationId],
+            });
+            return engine;
+        });
+        running.node.run(() => running.node.mediator.__test.setNegentropyAdapter(adapter));
+
+        const fallbackPeer = await attachConnection(running, 0x22);
+        await sendPeerMessage(fallbackPeer, peerPing());
+        await eventually(() => countNegOpenMessages(fallbackPeer) === 1);
+        const openEntry = fallbackPeer.pair.transcript.find(
+            entry => entry.direction === 'a-to-b' && entry.messageType === 'neg_open',
+        )!;
+        const [openPayload] = decodeFramedMessages(openEntry.raw).messages;
+        const open = JSON.parse(openPayload.toString('utf8')) as {
+            sessionId: string;
+            windowSeq: number;
+            round: number;
+        };
+        await sendPeerMessage(fallbackPeer, {
+            type: 'neg_msg',
+            continuation: null,
+            sessionId: open.sessionId,
+            windowSeq: open.windowSeq,
+            round: open.round + 1,
+            frame: encodeNegentropyFrame(nativeFrame('live-reset-round')),
+        });
+        await eventually(() => fallbackPeer.pair.transcript.some(
+            entry => entry.direction === 'a-to-b' && entry.messageType === 'ops_req',
+        ));
+        const requestEntry = fallbackPeer.pair.transcript.find(
+            entry => entry.direction === 'a-to-b' && entry.messageType === 'ops_req',
+        )!;
+        const [requestPayload] = decodeFramedMessages(requestEntry.raw).messages;
+        const request = JSON.parse(requestPayload.toString('utf8')) as { transferId: number };
+
+        const processEvents = running.node.gatekeeperClient.processEvents;
+        const processEventsImplementation = processEvents.getMockImplementation();
+        if (!processEventsImplementation) {
+            throw new Error('Gatekeeper processEvents implementation is unavailable');
+        }
+        const gatekeeperProcessEvents = jest.spyOn(running.node.gatekeeper, 'processEvents');
+        let markStaleProcessStarted!: () => void;
+        const staleProcessStarted = new Promise<void>(resolve => {
+            markStaleProcessStarted = resolve;
+        });
+        let releaseStaleProcess!: () => void;
+        const staleProcessBlocked = new Promise<void>(resolve => {
+            releaseStaleProcess = resolve;
+        });
+        processEvents.mockImplementationOnce(async (...args) => {
+            markStaleProcessStarted();
+            await staleProcessBlocked;
+            return processEventsImplementation(...args);
+        });
+
+        const stalePush = sendPeerMessage(fallbackPeer, {
+            type: 'ops_push',
+            sessionId: open.sessionId,
+            transferId: request.transferId,
+            page: 0,
+            hasMore: false,
+            operations: [operation],
+        });
+        let timerAdvance: Promise<void> | null = null;
+        let orderedPing: Promise<void> | null = null;
+
+        try {
+            await staleProcessStarted;
+            await running.node.gatekeeper.resetDb();
+            timerAdvance = running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
+
+            const orderedPeer = await attachConnection(running, 0x33);
+            orderedPing = sendPeerMessage(orderedPeer, peerPing({
+                ordered: { count: 1, sourceReady: true },
+            }));
+            await nextTurn();
+
+            releaseStaleProcess();
+            await stalePush;
+            await timerAdvance;
+            await orderedPing;
+
+            await eventually(() => running.node.run(
+                () => running.node.mediator.__test.getConnectionState(orderedPeer.peerKey)
+                    ?.orderedCatchupClientSessionId,
+            ) !== null);
+            const orderedSessionId = running.node.run(
+                () => running.node.mediator.__test.getConnectionState(orderedPeer.peerKey)
+                    ?.orderedCatchupClientSessionId,
+            ) as string;
+
+            expect(await running.store.has(operationId)).toBe(false);
+            expect(await running.node.gatekeeper.getDIDs()).toHaveLength(0);
+            expect(fallbackPeer.pair.transcript.some(entry => (
+                entry.direction === 'a-to-b' && entry.messageType === 'neg_close'
+            ))).toBe(true);
+
+            await sendPeerMessage(orderedPeer, {
+                type: 'ordered_catchup_push',
+                sessionId: orderedSessionId,
+                cursor: { syncOrder: 1, id: operationId },
+                hasMore: false,
+                operations: [operation],
+            });
+            await eventually(async () => await running.store.has(operationId));
+
+            expect(await running.node.gatekeeper.getDIDs()).toHaveLength(1);
+            expect(gatekeeperProcessEvents).toHaveBeenCalledTimes(2);
+            const [staleEpoch, currentEpoch] = gatekeeperProcessEvents.mock.calls.map(([epoch]) => epoch);
+            expect(staleEpoch).toEqual(expect.any(String));
+            expect(currentEpoch).toEqual(expect.any(String));
+            expect(currentEpoch).not.toBe(staleEpoch);
+        }
+        finally {
+            releaseStaleProcess();
+            await stalePush.catch(() => undefined);
+            await timerAdvance?.catch(() => undefined);
+            await orderedPing?.catch(() => undefined);
+        }
+    });
+
     it('keeps a pending peer-sync reservation while applying a Gatekeeper reset', async () => {
         const [oldOperation, newOperation] = await makeOperations(2);
         let resetSpy!: jest.SpiedFunction<InMemoryOperationSyncStore['reset']>;
