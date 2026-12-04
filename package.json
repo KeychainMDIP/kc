@@ -22,9 +22,6 @@
     "uuid": "^13.0.0"
   },
   "devDependencies": {
-    "@babel/plugin-proposal-private-property-in-object": "^7.21.11",
-    "@commitlint/cli": "^20.4.3",
-    "@commitlint/config-conventional": "^20.4.3",
     "@eslint/js": "^9.39.3",
     "@types/async": "^3.2.25",
     "@types/b4a": "^1.6.5",

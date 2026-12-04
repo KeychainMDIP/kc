@@ -3,7 +3,6 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 
 let ipfs: HeliaClient;
@@ -111,33 +110,20 @@ describe('createAsset', () => {
     });
 
     it('should throw an exception if no ID selected', async () => {
-        try {
-            const mockAnchor = { name: 'mockAnchor' };
-            await keymaster.createAsset(mockAnchor);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Keymaster: No current ID');
-        }
+        const mockAnchor = { name: 'mockAnchor' };
+        await expect(keymaster.createAsset(mockAnchor))
+            .rejects.toHaveProperty('message', 'Keymaster: No current ID');
     });
 
     it('should throw an exception for an empty string anchor', async () => {
-        try {
-            await keymaster.createId('Bob');
-            await keymaster.createAsset({}, { name: 'Bob' });
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name already used');
-        }
+        await keymaster.createId('Bob');
+        await expect(keymaster.createAsset({}, { name: 'Bob' }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name already used');
     });
 
     it('should throw an exception for an invalid name', async () => {
-        try {
-            await keymaster.createId('Bob');
-            await keymaster.createAsset("");
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: data');
-        }
+        await keymaster.createId('Bob');
+        await expect(keymaster.createAsset("")).rejects.toHaveProperty('message', 'Invalid parameter: data');
     });
 });
 
@@ -207,13 +193,8 @@ describe('cloneAsset', () => {
     });
 
     it('should throw an exception if invalid asset provided', async () => {
-        try {
-            const bob = await keymaster.createId('Bob');
-            await keymaster.cloneAsset(bob);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: id');
-        }
+        const bob = await keymaster.createId('Bob');
+        await expect(keymaster.cloneAsset(bob)).rejects.toHaveProperty('message', 'Invalid parameter: id');
     });
 });
 
@@ -273,24 +254,14 @@ describe('transferAsset', () => {
     it('should throw an exception on invalid did', async () => {
         const bob = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.transferAsset('mockDID', bob);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Unknown ID');
-        }
+        await expect(keymaster.transferAsset('mockDID', bob)).rejects.toHaveProperty('message', 'Unknown ID');
     });
 
     it('should throw if did is an agent', async () => {
         const bob = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.transferAsset(bob, bob);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: id');
-        }
+        await expect(keymaster.transferAsset(bob, bob))
+            .rejects.toHaveProperty('message', 'Invalid parameter: id');
     });
 
     it('should throw an exception on invalid controller', async () => {
@@ -298,27 +269,18 @@ describe('transferAsset', () => {
         const mockAnchor = { name: 'mockAnchor' };
         const dataDid = await keymaster.createAsset(mockAnchor);
 
-        try {
-            await keymaster.transferAsset(dataDid, dataDid);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: controller');
-        }
+        await expect(keymaster.transferAsset(dataDid, dataDid))
+            .rejects.toHaveProperty('message', 'Invalid parameter: controller');
     });
 
     it('should throw an exception if asset not owned by this wallet', async () => {
         const alice = await keymaster.createId('Alice');
-        const bob = await keymaster.createId('Bob');
+        await keymaster.createId('Bob');
         const mockAnchor = { name: 'mockAnchor' };
         const dataDid = await keymaster.createAsset(mockAnchor);
 
-        try {
-            await keymaster.removeId(bob);
-            await keymaster.transferAsset(dataDid, alice);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Unknown ID');
-        }
+        await keymaster.removeId('Bob');
+        await expect(keymaster.transferAsset(dataDid, alice)).rejects.toHaveProperty('message', 'Unknown ID');
     });
 });
 

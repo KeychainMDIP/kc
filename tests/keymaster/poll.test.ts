@@ -4,7 +4,7 @@ import { Poll } from '@mdip/keymaster/types';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { InvalidDIDError, ExpectedExceptionError } from '@mdip/common/errors';
+import { InvalidDIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 
 let ipfs: HeliaClient;
@@ -76,107 +76,77 @@ describe('createPoll', () => {
 
         template.roster = rosterDid;
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             poll.type = "wrong type";
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             poll.version = 0;
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.version');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.version');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             delete poll.description;
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.description');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.description');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             delete poll.roster;
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.roster');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.roster');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             delete poll.options;
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: poll.options');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.options');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             poll.options = ['one option'];
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.options');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.options');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             poll.options = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.options');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.options');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             poll.options = "not a list";
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.options');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.options');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             delete poll.deadline;
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: poll.deadline');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.deadline');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
             poll.deadline = "not a date";
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.deadline');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.deadline');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
 
             const now = new Date();
@@ -184,23 +154,17 @@ describe('createPoll', () => {
             lastWeek.setDate(now.getDate() - 7);
 
             poll.deadline = lastWeek.toISOString();
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.deadline');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.deadline');
         }
 
-        try {
+        {
             const poll = JSON.parse(JSON.stringify(template));
 
             poll.roster = 'did:mock:roster';
 
-            await keymaster.createPoll(poll);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: poll.roster');
+            await expect(keymaster.createPoll(poll))
+                .rejects.toHaveProperty('message', 'Invalid parameter: poll.roster');
         }
     });
 });
@@ -302,14 +266,8 @@ describe('getPoll', () => {
     });
 
     it('should raise an exception if no poll DID specified', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.getPoll();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.getPoll()).rejects.toHaveProperty('message', InvalidDIDError.type);
     });
 });
 
@@ -343,13 +301,7 @@ describe('viewPoll', () => {
     it('should throw on invalid poll id', async () => {
         const did = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.viewPoll(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: pollId');
-        }
+        await expect(keymaster.viewPoll(did)).rejects.toHaveProperty('message', 'Invalid parameter: pollId');
     });
 });
 
@@ -404,13 +356,8 @@ describe('votePoll', () => {
 
         const pollDid = await keymaster.createPoll(template);
 
-        try {
-            await keymaster.votePoll(pollDid, 5);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: vote');
-        }
+        await expect(keymaster.votePoll(pollDid, 5))
+            .rejects.toHaveProperty('message', 'Invalid parameter: vote');
     });
 
     it('should not return a ballot for an ineligible voter', async () => {
@@ -422,25 +369,14 @@ describe('votePoll', () => {
 
         const pollDid = await keymaster.createPoll(template);
 
-        try {
-            await keymaster.votePoll(pollDid, 5);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: voter not in roster');
-        }
+        await expect(keymaster.votePoll(pollDid, 5))
+            .rejects.toHaveProperty('message', 'Invalid parameter: voter not in roster');
     });
 
     it('should throw on an invalid poll id', async () => {
         const did = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.votePoll(did, 1);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: pollId');
-        }
+        await expect(keymaster.votePoll(did, 1)).rejects.toHaveProperty('message', 'Invalid parameter: pollId');
     });
 });
 
@@ -469,26 +405,15 @@ describe('updatePoll', () => {
         template.roster = rosterDid;
         const pollDid = await keymaster.createPoll(template);
 
-        try {
-            await keymaster.updatePoll(pollDid)
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: ballot');
-        }
+        await expect(keymaster.updatePoll(pollDid))
+            .rejects.toHaveProperty('message', 'Invalid parameter: ballot');
     });
 
     it('should throw on invalid ballot id', async () => {
         const bob = await keymaster.createId('Bob');
         const did = await keymaster.encryptJSON(mockJson, bob);
 
-        try {
-            await keymaster.updatePoll(did)
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: ballot');
-        }
+        await expect(keymaster.updatePoll(did)).rejects.toHaveProperty('message', 'Invalid parameter: ballot');
     });
 
     it('should throw on invalid poll id', async () => {
@@ -501,13 +426,8 @@ describe('updatePoll', () => {
 
         const did = await keymaster.encryptJSON(ballot, bob);
 
-        try {
-            await keymaster.updatePoll(did)
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toContain('Cannot find poll related to ballot');
-        }
+        await expect(keymaster.updatePoll(did))
+            .rejects.toHaveProperty('message', expect.stringContaining('Cannot find poll related to ballot'));
     });
 });
 
@@ -608,11 +528,7 @@ describe('unpublishPoll', () => {
         await keymaster.publishPoll(pollDid);
         await keymaster.createId('Alice');
 
-        try {
-            await keymaster.unpublishPoll(pollDid);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe(`Invalid parameter: ${pollDid}`);
-        }
+        await expect(keymaster.unpublishPoll(pollDid))
+            .rejects.toHaveProperty('message', `Invalid parameter: ${pollDid}`);
     });
 });

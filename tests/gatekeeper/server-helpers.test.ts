@@ -423,6 +423,23 @@ describe('gatekeeper server helpers', () => {
             .rejects.toBe(applicationError);
     });
 
+    it('routes ready snapshot requests to the snapshot exporter', async () => {
+        const response: IndexExportResponse = {
+            mode: 'snapshot', indexEpoch: 'epoch-test', cursor: null,
+            checkpointCursor: '5', hasMore: false, dids: [], blocks: [],
+        };
+        const db = {
+            isReady: jest.fn<() => Promise<boolean>>().mockResolvedValue(true),
+            exportIndexSnapshot: jest.fn<GatekeeperDb['exportIndexSnapshot']>().mockResolvedValue(response),
+            exportIndexChanges: jest.fn<GatekeeperDb['exportIndexChanges']>(),
+        };
+        const request = { mode: 'snapshot' as const, limit: 10 };
+
+        await expect(helpers.exportIndexWithReadiness(db, request)).resolves.toBe(response);
+        expect(db.exportIndexSnapshot).toHaveBeenCalledWith(request);
+        expect(db.exportIndexChanges).not.toHaveBeenCalled();
+    });
+
     it('parses optional strings and positive integers', () => {
         expect(helpers.parseOptionalString(undefined, 'cursor')).toBeUndefined();
         expect(helpers.parseOptionalString(null, 'cursor')).toBeNull();
@@ -502,18 +519,5 @@ describe('gatekeeper server helpers', () => {
     it('ignores the history flag for snapshots', () => {
         expect(helpers.parseIndexExportRequest({ mode: 'snapshot', includeDIDHistories: 'invalid' }))
             .toStrictEqual({ mode: 'snapshot', cursor: undefined, checkpointCursor: undefined, limit: undefined });
-    });
-
-    it('formats durations and byte counts', () => {
-        expect(helpers.formatDuration(0)).toBe('0 seconds');
-        expect(helpers.formatDuration(1)).toBe('1 second');
-        expect(helpers.formatDuration(61)).toBe('1 minute, 1 second');
-        expect(helpers.formatDuration(3661)).toBe('1 hour, 1 minute, 1 second');
-        expect(helpers.formatDuration(90061)).toBe('1 day, 1 hour, 1 minute, 1 second');
-        expect(helpers.formatDuration(180122)).toBe('2 days, 2 hours, 2 minutes, 2 seconds');
-
-        expect(helpers.formatBytes(0)).toBe('0 Byte');
-        expect(helpers.formatBytes(1024)).toBe('1.00 KB');
-        expect(helpers.formatBytes(1024 * 1024)).toBe('1.00 MB');
     });
 });

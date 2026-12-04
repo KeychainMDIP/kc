@@ -38,96 +38,45 @@ beforeEach(() => {
 
 describe('constructor', () => {
     it('should throw exception on invalid parameters', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, missing args
-            new Keymaster();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: options.gatekeeper');
-        }
+        // @ts-expect-error Testing invalid usage, missing args
+        expect(() => new Keymaster())
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.gatekeeper' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing gatekeeper arg
-            new Keymaster({ wallet, cipher, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.gatekeeper');
-        }
+        // @ts-expect-error Testing invalid usage, missing gatekeeper arg
+        expect(() => new Keymaster({ wallet, cipher, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.gatekeeper' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing wallet arg
-            new Keymaster({ gatekeeper, cipher, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.wallet');
-        }
+        // @ts-expect-error Testing invalid usage, missing wallet arg
+        expect(() => new Keymaster({ gatekeeper, cipher, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.wallet' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing cipher arg
-            new Keymaster({ gatekeeper, wallet, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.cipher');
-        }
+        // @ts-expect-error Testing invalid usage, missing cipher arg
+        expect(() => new Keymaster({ gatekeeper, wallet, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.cipher' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid gatekeeper arg
-            new Keymaster({ gatekeeper: {}, wallet, cipher, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.gatekeeper');
-        }
+        // @ts-expect-error Testing invalid usage, invalid gatekeeper arg
+        expect(() => new Keymaster({ gatekeeper: {}, wallet, cipher, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.gatekeeper' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid wallet arg
-            new Keymaster({ gatekeeper, wallet: {}, cipher, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.wallet');
-        }
+        // @ts-expect-error Testing invalid usage, invalid wallet arg
+        expect(() => new Keymaster({ gatekeeper, wallet: {}, cipher, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.wallet' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid cipher arg
-            new Keymaster({ gatekeeper, wallet, cipher: {}, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.cipher');
-        }
+        // @ts-expect-error Testing invalid usage, invalid cipher arg
+        expect(() => new Keymaster({ gatekeeper, wallet, cipher: {}, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.cipher' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid search arg
-            new Keymaster({ gatekeeper, wallet, cipher, search: {}, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.search');
-        }
+        // @ts-expect-error Testing invalid usage, invalid search arg
+        expect(() => new Keymaster({ gatekeeper, wallet, cipher, search: {}, passphrase: PASSPHRASE }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.search' }));
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing passphrase arg
-            new Keymaster({ gatekeeper, wallet, cipher });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.passphrase');
-        }
+        // @ts-expect-error Testing invalid usage, missing passphrase arg
+        expect(() => new Keymaster({ gatekeeper, wallet, cipher }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.passphrase' }));
 
         // Cover the ExpectedExceptionError class for completeness
-        try {
-            new Keymaster({ gatekeeper, wallet, cipher, passphrase: PASSPHRASE });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Expected to throw an exception');
-        }
+        expect(() => new Keymaster({ gatekeeper, wallet, cipher, passphrase: PASSPHRASE })).not.toThrow();
+        expect(new ExpectedExceptionError().message).toBe('Expected to throw an exception');
     });
 });
 
@@ -167,12 +116,7 @@ describe('resolveDID', () => {
     });
 
     it('should throw an exception for invalid name', async () => {
-        try {
-            await keymaster.resolveDID('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.resolveDID('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -180,12 +124,8 @@ describe('updateDID', () => {
     it('should throw if doc missing id', async () => {
         const doc: MdipDocument = {};
 
-        try {
-            await keymaster.updateDID(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toContain('doc.didDocument.id');
-        }
+        await expect(keymaster.updateDID(doc))
+            .rejects.toHaveProperty('message', expect.stringContaining('doc.didDocument.id'));
     });
 
     it('should update an asset DID', async () => {
@@ -302,12 +242,7 @@ describe('updateDID', () => {
         await keymaster.setCurrentId('Alice');
         await keymaster.removeId('Bob');
 
-        try {
-            await keymaster.updateDID(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Unknown ID');
-        }
+        await expect(keymaster.updateDID(doc)).rejects.toHaveProperty('message', 'Unknown ID');
     });
 });
 
@@ -411,13 +346,7 @@ describe('rotateKeys', () => {
         await keymaster.createId('Alice', { registry: 'TFTC' });
         await keymaster.rotateKeys();
 
-        try {
-            await keymaster.rotateKeys();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Keymaster: Cannot rotate keys');
-        }
+        await expect(keymaster.rotateKeys()).rejects.toHaveProperty('message', 'Keymaster: Cannot rotate keys');
     });
 });
 
@@ -435,38 +364,26 @@ describe('getPublicKeyJwk', () => {
         const did = await keymaster.createAsset({ name: 'mockAnchor' });
         const doc = await keymaster.resolveDID(did);
 
-        try {
-            keymaster.getPublicKeyJwk(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.detail).toBe('The DID document does not contain any verification methods.');
-        }
+        expect(() => keymaster.getPublicKeyJwk(doc))
+            .toThrow(expect.objectContaining({ detail: 'The DID document does not contain any verification methods.' }));
     });
 
     it('should throw exception when didDocument missing', async () => {
         const bob = await keymaster.createId('Bob');
         const doc = await keymaster.resolveDID(bob);
 
-        try {
-            delete doc.didDocument;
-            keymaster.getPublicKeyJwk(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.detail).toBe('Missing didDocument.');
-        }
+        delete doc.didDocument;
+        expect(() => keymaster.getPublicKeyJwk(doc))
+            .toThrow(expect.objectContaining({ detail: 'Missing didDocument.' }));
     });
 
     it('should throw exception when key is missing', async () => {
         const bob = await keymaster.createId('Bob');
         const doc = await keymaster.resolveDID(bob);
 
-        try {
-            delete doc.didDocument!.verificationMethod![0].publicKeyJwk;
-            keymaster.getPublicKeyJwk(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.detail).toBe('The publicKeyJwk is missing in the first verification method.');
-        }
+        delete doc.didDocument!.verificationMethod![0].publicKeyJwk;
+        expect(() => keymaster.getPublicKeyJwk(doc))
+            .toThrow(expect.objectContaining({ detail: 'The publicKeyJwk is missing in the first verification method.' }));
     });
 });
 
@@ -484,25 +401,17 @@ describe('getAgentDID', () => {
         const did = await keymaster.createAsset({ name: 'mockAnchor' });
         const doc = await keymaster.resolveDID(did);
 
-        try {
-            keymaster.getAgentDID(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.detail).toBe('Document is not an agent');
-        }
+        expect(() => keymaster.getAgentDID(doc))
+            .toThrow(expect.objectContaining({ detail: 'Document is not an agent' }));
     });
 
     it('should throw exception when didDocument missing', async () => {
         const bob = await keymaster.createId('Bob');
         const doc = await keymaster.resolveDID(bob);
 
-        try {
-            delete doc.didDocument;
-            keymaster.getAgentDID(doc);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.detail).toBe('Agent document does not have a DID');
-        }
+        delete doc.didDocument;
+        expect(() => keymaster.getAgentDID(doc))
+            .toThrow(expect.objectContaining({ detail: 'Agent document does not have a DID' }));
     });
 });
 

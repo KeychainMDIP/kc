@@ -30,7 +30,7 @@ then continues running normally:
 ./start-node gatekeeper keymaster hypr-mediator cli search-server --reset-db
 ```
 
-See the [Search Server reset documentation](services/search-server/README.md#resetting-the-search-database) before using this destructive option.
+See the [Search Server reset documentation](https://github.com/KeychainMDIP/kc/blob/main/services/search-server/README.md#resetting-the-search-database) before using this destructive option.
 
 REST API references: [Gatekeeper OpenAPI](doc/gatekeeper-api.json) and [Keymaster OpenAPI](doc/keymaster-api.json).
 

@@ -10,6 +10,13 @@
 4. Prefer existing helpers and patterns. Keep the change scoped to the stated
    behavior and avoid unrelated refactors.
 
+When planning a change, identify the assumptions it makes about existing
+behavior. Check those assumptions against the relevant test assertions and
+production callers, including edge cases that could invalidate the design.
+If an important assumption has no test, verify it directly. For performance
+work, benchmark the version that preserves those behaviors before reporting
+a speedup.
+
 Never reset or delete existing persistent runtime data, SSH to or operate
 deployment hosts, run live network synchronization, publish packages, or
 create releases unless the user asks explicitly. Tests may create and reset

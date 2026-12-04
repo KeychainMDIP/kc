@@ -601,14 +601,7 @@ export default class Postgres implements DIDsDb {
                 );
                 const previousDid = previousClassification?.rows?.[0]?.did;
                 if (previousDid && previousDid !== record.did) {
-                    await client.query('DELETE FROM did_events WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM did_docs WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM published_credentials WHERE holder_did = $1', [previousDid]);
-                    await client.query('DELETE FROM identity_schemas WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM identity_fields WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM did_prefix_references WHERE source_did = $1', [previousDid]);
-                    await client.query('DELETE FROM challenge_receipts WHERE receipt_did = $1', [previousDid]);
-                    await client.query('DELETE FROM did_classifications WHERE suffix = $1', [suffix]);
+                    await this.deleteDIDProjectionInTx(previousDid, suffix);
                 }
 
                 const changed = !previousDid || previousDid !== record.did || eventChanges.get(record.did) === true;
@@ -618,19 +611,14 @@ export default class Postgres implements DIDsDb {
                 }
 
                 result.changedDids.push(record.did);
-                await client.query('DELETE FROM did_events WHERE did = $1', [record.did]);
 
                 if (record.removed) {
-                    await client.query('DELETE FROM did_docs WHERE did = $1', [record.did]);
-                    await client.query('DELETE FROM published_credentials WHERE holder_did = $1', [record.did]);
-                    await client.query('DELETE FROM identity_schemas WHERE did = $1', [record.did]);
-                    await client.query('DELETE FROM identity_fields WHERE did = $1', [record.did]);
-                    await client.query('DELETE FROM did_prefix_references WHERE source_did = $1', [record.did]);
-                    await client.query('DELETE FROM challenge_receipts WHERE receipt_did = $1', [record.did]);
-                    await client.query('DELETE FROM did_classifications WHERE suffix = $1', [suffix]);
+                    await this.deleteDIDProjectionInTx(record.did, suffix);
                     result.removedDids += 1;
                     continue;
                 }
+
+                await client.query('DELETE FROM did_events WHERE did = $1', [record.did]);
 
                 const classification = classifyDIDPrefix(record.events);
                 const statistics = projectStatistics(record.doc);
@@ -824,6 +812,18 @@ export default class Postgres implements DIDsDb {
 
             return result;
         });
+    }
+
+    private async deleteDIDProjectionInTx(did: string, suffix: string): Promise<void> {
+        const client = this.getPool();
+        await client.query('DELETE FROM did_events WHERE did = $1', [did]);
+        await client.query('DELETE FROM did_docs WHERE did = $1', [did]);
+        await client.query('DELETE FROM published_credentials WHERE holder_did = $1', [did]);
+        await client.query('DELETE FROM identity_schemas WHERE did = $1', [did]);
+        await client.query('DELETE FROM identity_fields WHERE did = $1', [did]);
+        await client.query('DELETE FROM did_prefix_references WHERE source_did = $1', [did]);
+        await client.query('DELETE FROM challenge_receipts WHERE receipt_did = $1', [did]);
+        await client.query('DELETE FROM did_classifications WHERE suffix = $1', [suffix]);
     }
 
     async getStats(options: SearchStatsOptions = {}): Promise<SearchStoredStatistics> {

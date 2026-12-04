@@ -4,7 +4,6 @@ import Keymaster, { DmailTags, NoticeTags } from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { NoticeMessage, SearchEngine } from '@mdip/keymaster/types';
 
@@ -76,31 +75,21 @@ describe('verifyNotice', () => {
     it('should throw an exception on invalid notice', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
-            const notice: NoticeMessage = {
-                to: [],
-                dids: [],
-            };
+        const notice: NoticeMessage = {
+            to: [],
+            dids: [],
+        };
 
-            await keymaster.verifyNotice(notice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: notice.to');
-        }
+        await expect(keymaster.verifyNotice(notice))
+            .rejects.toHaveProperty('message', 'Invalid parameter: notice.to');
 
-        try {
-            const dmail: NoticeMessage = {
-                to: [alice],
-                dids: [],
-            };
+        const dmail: NoticeMessage = {
+            to: [alice],
+            dids: [],
+        };
 
-            await keymaster.verifyNotice(dmail);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: notice.dids');
-        }
+        await expect(keymaster.verifyNotice(dmail))
+            .rejects.toHaveProperty('message', 'Invalid parameter: notice.dids');
     });
 });
 
@@ -162,29 +151,14 @@ describe('verifyDIDList', () => {
     it('should throw an exception on invalid list', async () => {
         await keymaster.createId('Alice');
 
-        try {
-            await keymaster.verifyDIDList(123 as any);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: didList');
-        }
+        await expect(keymaster.verifyDIDList(123 as any))
+            .rejects.toHaveProperty('message', 'Invalid parameter: didList');
 
-        try {
-            await keymaster.verifyDIDList([1, 2, 3] as any);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Invalid DID: 1');
-        }
+        await expect(keymaster.verifyDIDList([1, 2, 3] as any))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Invalid DID: 1');
 
-        try {
-            await keymaster.verifyDIDList(['did:mdip:123']);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: Invalid DID: did:mdip:123');
-        }
+        await expect(keymaster.verifyDIDList(['did:mdip:123']))
+            .rejects.toHaveProperty('message', 'Invalid parameter: Invalid DID: did:mdip:123');
     });
 });
 
@@ -644,13 +618,8 @@ describe('searchNotices', () => {
 
         search.setThrowError(true);
 
-        try {
-            await keymaster.searchNotices();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Keymaster: Failed to search for notices');
-        }
+        await expect(keymaster.searchNotices())
+            .rejects.toHaveProperty('message', 'Keymaster: Failed to search for notices');
     });
 });
 

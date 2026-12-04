@@ -492,23 +492,6 @@ public class MainView extends VerticalLayout {
         return row;
     }
 
-    private Div schemaSelector() {
-        Div panel = new Div();
-        schemaSelect.setWidth("520px");
-        schemaSelect.setPlaceholder("Select schema");
-        schemaSelect.addValueChangeListener(event -> {
-            if (refreshing) {
-                return;
-            }
-            String value = event.getValue();
-            if (value != null && !value.isBlank()) {
-                selectSchema(value);
-            }
-        });
-        panel.add(schemaSelect);
-        return panel;
-    }
-
     private Div schemaViewer() {
         Div panel = new Div();
         schemaArea.setWidth("800px");
@@ -2088,55 +2071,6 @@ public class MainView extends VerticalLayout {
         }
     }
 
-    private void resolveHeld() {
-        String did = heldSelect.getValue();
-        if (did == null || did.isBlank()) {
-            showError("Select a credential first");
-            return;
-        }
-        try {
-            MdipDocument doc = keymasterService.resolveDID(did);
-            heldArea.setValue(keymasterService.prettyJson(doc));
-            selectedHeldDid = did;
-        } catch (Exception e) {
-            showError(e.getMessage());
-        }
-    }
-
-    private void decryptHeld() {
-        String did = heldSelect.getValue();
-        if (did == null || did.isBlank()) {
-            showError("Select a credential first");
-            return;
-        }
-        try {
-            Object credential = keymasterService.decryptJSON(did);
-            heldArea.setValue(keymasterService.prettyJson(credential));
-            selectedHeldDid = did;
-        } catch (Exception e) {
-            showError(e.getMessage());
-        }
-    }
-
-    private void acceptHeld() {
-        String did = heldSelect.getValue();
-        if (did == null || did.isBlank()) {
-            showError("Select a credential first");
-            return;
-        }
-        try {
-            boolean ok = keymasterService.acceptCredential(did);
-            if (!ok) {
-                showError("Credential not accepted");
-                return;
-            }
-            refreshHeld();
-            showSuccess("Credential accepted");
-        } catch (Exception e) {
-            showError(e.getMessage());
-        }
-    }
-
     private void resolveHeldInput() {
         String did = heldDidField.getValue();
         try {
@@ -2775,15 +2709,6 @@ public class MainView extends VerticalLayout {
         } catch (Exception e) {
             showError(e.getMessage());
         }
-    }
-
-    private void refreshSelectedSchema() {
-        String did = schemaSelect.getValue();
-        if (did == null || did.isBlank()) {
-            showError("Select a schema first");
-            return;
-        }
-        selectSchema(did);
     }
 
     private void submitSchemaCreate() {

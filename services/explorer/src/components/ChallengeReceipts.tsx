@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ArrowBackIosNewIcon from "@mui/icons-material/ArrowBackIosNew";
 import {
     Box,
@@ -432,6 +432,20 @@ function ChallengeReceipts() {
 
     const updatedAfter = useMemo(() => getStartOfDay(dateFrom), [dateFrom]);
     const updatedBefore = useMemo(() => getEndOfDay(dateTo), [dateTo]);
+    const receiptFilters = useMemo(() => {
+        if (!attesterDid || !selectedSchemaDid || !selectedRequesterDid) {
+            return null;
+        }
+
+        return {
+            attesterDid,
+            schemaDid: selectedSchemaDid,
+            requesterDid: selectedRequesterDid,
+            updatedAfter,
+            updatedBefore,
+        };
+    }, [attesterDid, selectedRequesterDid, selectedSchemaDid, updatedAfter, updatedBefore]);
+    const loadedReceiptFilters = useRef<typeof receiptFilters>(null);
 
     const filteredAttesterRows = useMemo(() => {
         const query = draftAttesterDid.trim().toLowerCase();
@@ -736,7 +750,9 @@ function ChallengeReceipts() {
         const controller = new AbortController();
 
         async function fetchReceiptRows() {
-            if (!attesterDid || !selectedSchemaDid || !selectedRequesterDid) {
+            loadedReceiptFilters.current = null;
+
+            if (!receiptFilters) {
                 setReceipts([]);
                 return;
             }
@@ -750,11 +766,7 @@ function ChallengeReceipts() {
 
                 do {
                     const result = await fetchChallengeReceipts({
-                        attesterDid,
-                        schemaDid: selectedSchemaDid,
-                        requesterDid: selectedRequesterDid,
-                        updatedAfter,
-                        updatedBefore,
+                        ...receiptFilters,
                         limit: receiptBrowseFetchLimit,
                         offset,
                     }, controller.signal);
@@ -765,11 +777,7 @@ function ChallengeReceipts() {
                 } while (offset < total);
 
                 if (!ignore) {
-                    if (allReceipts.length > 0 && receiptPage * receiptPageSize >= allReceipts.length && receiptPage > 0) {
-                        updateParams({ receiptPage: "0" });
-                        return;
-                    }
-
+                    loadedReceiptFilters.current = receiptFilters;
                     setReceipts(allReceipts);
                 }
             }
@@ -792,17 +800,21 @@ function ChallengeReceipts() {
             ignore = true;
             controller.abort();
         };
-    }, [
-        attesterDid,
-        receiptPage,
-        receiptPageSize,
-        selectedRequesterDid,
-        selectedSchemaDid,
-        setError,
-        updateParams,
-        updatedAfter,
-        updatedBefore,
-    ]);
+    }, [receiptFilters, setError]);
+
+    useEffect(() => {
+        if (
+            !receiptFilters ||
+            loadedReceiptFilters.current !== receiptFilters ||
+            receipts.length === 0 ||
+            receiptPage === 0 ||
+            receiptPage * receiptPageSize < receipts.length
+        ) {
+            return;
+        }
+
+        updateParams({ receiptPage: "0" }, { replace: true });
+    }, [receiptFilters, receiptPage, receiptPageSize, receipts.length, updateParams]);
 
     return (
         <Box sx={{ ml: 1, mt: 2, minWidth: 860 }}>

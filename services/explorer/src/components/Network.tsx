@@ -1,6 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
     Box,
+    Button,
+    FormControl,
+    MenuItem,
+    Select,
     Table,
     TableBody,
     TableCell,
@@ -15,18 +19,38 @@ import {
     fetchNetworkMetricSnapshot,
     type NetworkMetricSnapshot,
 } from "../api/searchClient.js";
-import { readinessPollIntervalMs } from "../config.js";
+import { pageSizeOptions, readinessPollIntervalMs } from "../config.js";
 import { useSnackbar } from "../contexts/SnackbarProvider.js";
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+function parsePositiveInteger(value: string | null, fallback: number): number {
+    const parsed = Number.parseInt(value ?? "", 10);
+
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function parseNonNegativeInteger(value: string | null, fallback: number): number {
+    const parsed = Number.parseInt(value ?? "", 10);
+
+    return Number.isInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
 
 function Network() {
     const { setError } = useSnackbar();
     const [searchParams, setSearchParams] = useSearchParams();
     const currentDate = today();
     const selectedDate = searchParams.get("date") || currentDate;
+    const pageSize = parsePositiveInteger(searchParams.get("pageSize"), 25);
+    const page = parseNonNegativeInteger(searchParams.get("page"), 0);
     const [snapshot, setSnapshot] = useState<NetworkMetricSnapshot | null>(null);
     const [message, setMessage] = useState("Loading network snapshot...");
+    const totalPages = Math.max(1, Math.ceil((snapshot?.schemas.length ?? 0) / pageSize));
+    const pagedSchemas = useMemo(() => {
+        const from = page * pageSize;
+
+        return snapshot?.schemas.slice(from, from + pageSize) ?? [];
+    }, [page, pageSize, snapshot]);
 
     useEffect(() => {
         let ignore = false;
@@ -77,17 +101,33 @@ function Network() {
         };
     }, [selectedDate, setError]);
 
-    function handleDateChange(value: string) {
+    useEffect(() => {
+        if (!snapshot || page < totalPages) {
+            return;
+        }
+
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set("page", String(totalPages - 1));
+        setSearchParams(nextParams, { replace: true });
+    }, [page, searchParams, setSearchParams, snapshot, totalPages]);
+
+    function updateParams(updates: Record<string, string | null>) {
         const nextParams = new URLSearchParams(searchParams);
 
-        if (value) {
-            nextParams.set("date", value);
-        }
-        else {
-            nextParams.delete("date");
+        for (const [key, value] of Object.entries(updates)) {
+            if (value === null) {
+                nextParams.delete(key);
+            }
+            else {
+                nextParams.set(key, value);
+            }
         }
 
         setSearchParams(nextParams);
+    }
+
+    function handleDateChange(value: string) {
+        updateParams({ date: value || null, page: "0" });
     }
 
     return (
@@ -156,7 +196,43 @@ function Network() {
                         ))}
                     </Box>
 
-                    <Typography variant="h6" sx={{ mb: 1 }}>Schema usage</Typography>
+                    <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 2, flexWrap: "wrap", mb: 1 }}>
+                        <Typography variant="h6">Schema usage</Typography>
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
+                            <FormControl size="small" sx={{ minWidth: 100 }}>
+                                <Select
+                                    value={pageSize}
+                                    onChange={event => updateParams({
+                                        pageSize: String(event.target.value),
+                                        page: "0",
+                                    })}
+                                >
+                                    {pageSizeOptions.map(option => (
+                                        <MenuItem key={option} value={option}>{option}</MenuItem>
+                                    ))}
+                                </Select>
+                            </FormControl>
+                            <Box display="flex" alignItems="center" gap={1}>
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    disabled={page === 0}
+                                    onClick={() => updateParams({ page: String(page - 1) })}
+                                >
+                                    Prev
+                                </Button>
+                                <Typography>Page {Math.min(page + 1, totalPages)} / {totalPages}</Typography>
+                                <Button
+                                    variant="outlined"
+                                    size="small"
+                                    disabled={page + 1 >= totalPages}
+                                    onClick={() => updateParams({ page: String(page + 1) })}
+                                >
+                                    Next
+                                </Button>
+                            </Box>
+                        </Box>
+                    </Box>
                     {snapshot.schemas.length === 0 ? (
                         <Typography>No credential schemas were in use on this date.</Typography>
                     ) : (
@@ -170,9 +246,9 @@ function Network() {
                                     </TableRow>
                                 </TableHead>
                                 <TableBody>
-                                    {snapshot.schemas.map((schema, index) => (
+                                    {pagedSchemas.map((schema, index) => (
                                         <TableRow key={schema.schemaDid}>
-                                            <TableCell>{index + 1}</TableCell>
+                                            <TableCell>{page * pageSize + index + 1}</TableCell>
                                             <TableCell>
                                                 <Typography
                                                     component={RouterLink}

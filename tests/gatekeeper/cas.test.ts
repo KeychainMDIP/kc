@@ -1,7 +1,6 @@
 import { BlockInfo } from '@mdip/gatekeeper/types';
 import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 
 const mockConsole = {
@@ -113,13 +112,8 @@ describe('addBlock', () => {
     });
 
     it('should throw exception on invalid registry', async () => {
-        try {
-            await gatekeeper.addBlock('mock', mockBlock);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: registry=mock');
-        }
+        await expect(gatekeeper.addBlock('mock', mockBlock))
+            .rejects.toHaveProperty('message', 'Invalid parameter: registry=mock');
     });
 });
 
@@ -167,13 +161,8 @@ describe('getBlock', () => {
     });
 
     it('should throw exception on invalid registry', async () => {
-        try {
-            await gatekeeper.addBlock('local', mockBlock);
-            await gatekeeper.getBlock('mock', mockBlock.height);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: registry=mock');
-        }
+        await gatekeeper.addBlock('local', mockBlock);
+        await expect(gatekeeper.getBlock('mock', mockBlock.height))
+            .rejects.toHaveProperty('message', 'Invalid parameter: registry=mock');
     });
 });

@@ -1289,6 +1289,16 @@ describe('Gatekeeper index export request parsing', () => {
         expect(emptyPage.dids).toStrictEqual([]);
     });
 
+    it('rejects snapshot export without an epoch provider before reading stored histories', async () => {
+        const getAllKeys = jest.fn(async () => ['storage-key']);
+        const getEvents = jest.fn(async () => [eventA]);
+
+        await expect(exportIndexSnapshotFromAllKeysForLocalDb(getAllKeys, getEvents))
+            .rejects.toThrow('Index export response missing indexEpoch');
+        expect(getAllKeys).not.toHaveBeenCalled();
+        expect(getEvents).not.toHaveBeenCalled();
+    });
+
     it('keeps the local DB full-scan helper explicitly local and sorted by DID', async () => {
         const snapshot = await exportIndexSnapshotFromAllKeysForLocalDb(
             async () => ['storage-z2', 'storage-z1', 'storage-empty'],

@@ -3,7 +3,6 @@ import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
 import { Operation } from '@mdip/gatekeeper/types';
 import { copyJSON } from '@mdip/common/utils';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { jest } from '@jest/globals';
 import TestHelper from './helper.ts';
@@ -422,13 +421,8 @@ describe('removeDIDs', () => {
     });
 
     it('should throw an exception if no array specified', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage
-            await gatekeeper.removeDIDs();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: dids');
-        }
+        // @ts-expect-error Testing invalid usage
+        await expect(gatekeeper.removeDIDs()).rejects.toHaveProperty('message', 'Invalid parameter: dids');
     });
 
     it('should return true if no DID specified remove', async () => {
@@ -905,33 +899,18 @@ describe('importBatch', () => {
     });
 
     it('should throw an exception on undefined', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage
-            await gatekeeper.importBatch();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: batch');
-        }
+        // @ts-expect-error Testing invalid usage
+        await expect(gatekeeper.importBatch()).rejects.toHaveProperty('message', 'Invalid parameter: batch');
     });
 
     it('should throw an exception on non-array parameter', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage
-            await gatekeeper.importBatch('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: batch');
-        }
+        // @ts-expect-error Testing invalid usage
+        await expect(gatekeeper.importBatch('mock'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: batch');
     });
 
     it('should throw an exception on an empty array', async () => {
-        try {
-            await gatekeeper.importBatch([]);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: batch');
-        }
+        await expect(gatekeeper.importBatch([])).rejects.toHaveProperty('message', 'Invalid parameter: batch');
     });
 
     it('should report an error on non-transactions', async () => {
