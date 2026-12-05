@@ -1,5 +1,6 @@
 import CipherNode from '@mdip/cipher/node';
 import Gatekeeper from '@mdip/gatekeeper';
+import GatekeeperCipher from '../../packages/gatekeeper/src/gatekeeper-cipher.ts';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
 import HeliaClient from '@mdip/ipfs/helia';
 import { jest } from '@jest/globals';
@@ -185,7 +186,7 @@ describe('verifyDb', () => {
     it('preserves stored histories when the cryptographic provider fails during an audit', async () => {
         const did = await gatekeeper.createDID(await helper.createAgentOp(cipher.generateRandomJwk()));
         const before = await db.getEvents(did);
-        const verify = jest.spyOn(CipherNode.prototype, 'verifySig').mockImplementationOnce(() => {
+        const verify = jest.spyOn(GatekeeperCipher.prototype, 'verifySig').mockImplementationOnce(() => {
             throw new Error('provider unavailable');
         });
         try {
