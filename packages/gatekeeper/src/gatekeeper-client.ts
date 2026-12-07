@@ -17,6 +17,7 @@ import {
     IndexExportRequest,
     IndexExportResponse,
     ProcessEventsResult,
+    QueueReadOptions,
     VerifyDbResult,
 } from './types.js';
 
@@ -204,8 +205,8 @@ export default class GatekeeperClient implements GatekeeperInterface {
         return requestData(() => this.axios.post(`${this.API}/dids/remove`, dids));
     }
 
-    async getQueue(registry: string): Promise<Operation[]> {
-        return requestData(() => this.axios.get(`${this.API}/queue/${registry}`));
+    async getQueue(registry: string, options: QueueReadOptions = {}): Promise<Operation[]> {
+        return requestData(() => this.axios.get(`${this.API}/queue/${registry}`, { params: options }));
     }
 
     async clearQueue(registry: string, events: Operation[] | string[], expectedIndexEpoch?: string): Promise<boolean> {

@@ -54,6 +54,8 @@ calculate statistics, or run a signature audit. Each run handles at most 50
 pages of 100 candidate examinations, yielding between pages and preserving
 unfinished work for the next cycle. A large history can still make an individual
 candidate expensive. The work budget is not a hard time deadline.
+If a database reset invalidates an active cleanup pass, the scheduler discards
+its stale continuation and immediately restarts within the current page budget.
 
 The lifecycle index is maintained atomically with history changes on every
 supported adapter. Existing databases receive a one-time backfill during
@@ -129,6 +131,23 @@ and ordering metadata when attributing rejection to a submitted confirmation.
 Deploy Gatekeeper and its mediators together for this processing contract.
 The admin file-import commands drain processing pages and retain refused inputs
 for bounded retries. No database reset is required.
+
+## Bounded publication queue reads
+
+`GET /api/v1/queue/{registry}` returns the current queue head page rather than
+the complete publication queue. A non-empty page contains at most 300
+operations, and the exact UTF-8 byte length of its serialized JSON array is at
+most 512 KiB, including brackets and commas. Optional `limit` and `maxBytes`
+query parameters may request smaller positive bounds, but cannot raise those
+server maximums. An empty queue returns `[]` even when `maxBytes` is less than
+two because no operation page is published.
+
+Clear a successfully published page with
+`POST /api/v1/queue/{registry}/clear`, then read again for the next page.
+Reading again before clearing returns the same head page. If the first operation
+cannot fit within the requested byte bound, the read returns HTTP 409 with
+`{ "error": "queue_operation_exceeds_page_limit" }` and leaves the queue
+unchanged.
 
 ## Event requests across a database reset
 
