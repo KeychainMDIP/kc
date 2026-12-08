@@ -21,8 +21,8 @@ const mockConsole = {
 const cipher = new CipherNode();
 const db = new DbJsonMemory('hyperswarm-sync-store-mirroring');
 const ipfs = new HeliaClient();
-const gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
-const helper = new TestHelper(gatekeeper, cipher);
+let gatekeeper: Gatekeeper;
+let helper: TestHelper;
 
 function wrapOperation(operation: Operation, ordinalBase: number): GatekeeperEvent {
     return {
@@ -68,7 +68,10 @@ describe('hyperswarm sync-store mirroring', () => {
     });
 
     beforeEach(async () => {
-        await gatekeeper.resetDb();
+        await db.resetDb();
+        await db.initializeLifecycleIndex();
+        gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
+        helper = new TestHelper(gatekeeper, cipher);
         syncStore = new InMemoryOperationSyncStore();
         await syncStore.start();
     });
@@ -85,7 +88,9 @@ describe('hyperswarm sync-store mirroring', () => {
         const assetCreate = await helper.createAssetOp(controllerDid, controllerKeys, { registry: 'hyperswarm' });
         await gatekeeper.createDID(assetCreate);
 
-        await gatekeeper.resetDb();
+        await db.resetDb();
+        await db.initializeLifecycleIndex();
+        gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
 
         const firstPass = await mirrorCurrentMediatorMergeBatch(syncStore, [assetCreate], 1);
         expect(firstPass.acceptedHashes).toStrictEqual([]);

@@ -105,10 +105,6 @@ export default class GatekeeperClient implements GatekeeperInterface {
         return requestData(() => this.axios.get(`${this.API}/registries`));
     }
 
-    async resetDb(): Promise<boolean> {
-        return requestData(() => this.axios.get(`${this.API}/db/reset`));
-    }
-
     async verifyDb(): Promise<VerifyDbResult> {
         return requestData(() => this.axios.get(`${this.API}/db/verify`));
     }

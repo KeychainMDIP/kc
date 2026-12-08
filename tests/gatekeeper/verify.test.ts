@@ -16,8 +16,8 @@ const mockConsole = {
 const cipher = new CipherNode();
 const db = new DbJsonMemory('test');
 const ipfs = new HeliaClient();
-const gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
-const helper = new TestHelper(gatekeeper, cipher);
+let gatekeeper: Gatekeeper;
+let helper: TestHelper;
 
 beforeAll(async () => {
     await db.start();
@@ -30,8 +30,18 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    await gatekeeper.resetDb();  // Reset database for each test to ensure isolation
+    await db.resetDb();
+    await db.initializeLifecycleIndex();
+    gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
+    helper = new TestHelper(gatekeeper, cipher);
 });
+
+async function resetDatabase(): Promise<void> {
+    await db.resetDb();
+    await db.initializeLifecycleIndex();
+    gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
+    helper = new TestHelper(gatekeeper, cipher);
+}
 
 describe('verifyDb', () => {
     it('should preserve deferred events during database verification', async () => {
@@ -42,7 +52,7 @@ describe('verifyDb', () => {
         const updateOp = await helper.createUpdateOp(keypair, did, doc);
         await gatekeeper.updateDID(updateOp);
         const events = await gatekeeper.exportDID(did);
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         await gatekeeper.importBatch([events[1]]);
         await expect(gatekeeper.processEvents()).resolves.toMatchObject({ pending: 1 });
@@ -222,7 +232,7 @@ describe('verifyDb', () => {
         const did = await gatekeeper.createDID(await helper.createAgentOp(keypair));
         await gatekeeper.updateDID(await helper.createUpdateOp(keypair, did, await gatekeeper.resolveDID(did)));
         const events = await gatekeeper.exportDID(did);
-        await gatekeeper.resetDb();
+        await resetDatabase();
         await gatekeeper.importBatch([events[1]]);
         expect(await gatekeeper.processEvents()).toMatchObject({ pending: 1 });
         expect(await gatekeeper.verifyDb({ chatty: false })).toStrictEqual({ total: 0, verified: 0, expired: 0, invalid: 0 });
@@ -474,21 +484,6 @@ describe('verifyDb', () => {
         await gatekeeper.verifyDb({ chatty: false });
         await gatekeeper.verifyDb({ chatty: false });
         expect(await db.getEvents(did)).toStrictEqual(before);
-    });
-
-    it('does not prune a replacement database when reset occurs during audit catalog selection', async () => {
-        let replacement = '';
-        const catalog = jest.spyOn(gatekeeper, 'getDIDs').mockImplementationOnce(async () => {
-            await gatekeeper.resetDb();
-            replacement = await gatekeeper.createDID(await helper.createAgentOp(cipher.generateRandomJwk(), {
-                validUntil: new Date(Date.now() - 1000).toISOString(),
-            }));
-            return [];
-        });
-        try {
-            await expect(gatekeeper.verifyDb({ chatty: false })).rejects.toThrow('reset');
-            expect(await db.getEvents(replacement)).toHaveLength(1);
-        } finally { catalog.mockRestore(); }
     });
 
     it('only includes snapshot DIDs in expiry counts despite concurrent arrivals', async () => {

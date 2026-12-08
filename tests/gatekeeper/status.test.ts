@@ -6,10 +6,15 @@ import TestHelper from './helper.ts';
 
 describe('lightweight queue status', () => {
     const db = new Memory('status');
-    const gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
-    const helper = new TestHelper(gatekeeper, new CipherNode());
+    let gatekeeper: Gatekeeper;
+    let helper: TestHelper;
 
-    beforeEach(async () => { await gatekeeper.resetDb(); });
+    beforeEach(async () => {
+        await db.resetDb();
+        await db.initializeLifecycleIndex();
+        gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
+        helper = new TestHelper(gatekeeper, new CipherNode());
+    });
     afterEach(() => { jest.restoreAllMocks(); });
 
     async function queueAgent() {
@@ -45,13 +50,11 @@ describe('lightweight queue status', () => {
         expect(getDIDs).not.toHaveBeenCalled();
     });
 
-    it('restores queue counts after a processing failure and clears them on reset', async () => {
+    it('restores queue counts after a processing failure', async () => {
         await queueAgent();
         jest.spyOn(gatekeeper, 'importEvent').mockRejectedValue(new Error('temporary storage failure'));
         await expect(gatekeeper.processEvents()).rejects.toThrow('temporary storage failure');
         expect(gatekeeper.getQueueStatus()).toEqual({ staged: 1, pending: 0, processing: 0, total: 1, active: false });
-        await gatekeeper.resetDb();
-        expect(gatekeeper.getQueueStatus().total).toBe(0);
     });
 
     it('counts page reservations and concurrent admissions without losing accepted work', async () => {
@@ -77,14 +80,16 @@ describe('lightweight queue status', () => {
         expect(gatekeeper.getQueueStatus().total).toBe(0);
     });
 
-    it('stages a previously deferred event object again after reset', async () => {
+    it('stages a previously deferred event object again after restart', async () => {
         await queueAgent();
         const importEvent = jest.spyOn(gatekeeper, 'importEvent').mockResolvedValue('deferred' as any);
         await gatekeeper.processEvents();
         const event = importEvent.mock.calls[0][0];
         expect(gatekeeper.getQueueStatus().pending).toBe(1);
 
-        await gatekeeper.resetDb();
+        await db.resetDb();
+        await db.initializeLifecycleIndex();
+        gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
         await gatekeeper.importBatch([event]);
 
         expect(gatekeeper.getQueueStatus()).toEqual({ staged: 1, pending: 0, processing: 0, total: 1, active: false });

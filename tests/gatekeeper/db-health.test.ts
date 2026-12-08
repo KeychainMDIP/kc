@@ -4,12 +4,43 @@ import path from 'path';
 import { jest } from '@jest/globals';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
 import DbMongo from '@mdip/gatekeeper/db/mongo.ts';
-import DbPostgres from '@mdip/gatekeeper/db/postgres.ts';
+import DbPostgres, { GatekeeperReadOnlyError } from '@mdip/gatekeeper/db/postgres.ts';
 import DbRedis from '@mdip/gatekeeper/db/redis.ts';
 import DbSqlite from '@mdip/gatekeeper/db/sqlite.ts';
 import { withHealthCheckTimeout } from '@mdip/gatekeeper/db/health.ts';
 
 describe('database readiness checks', () => {
+    it('rejects fixed-reader writes and reset before opening PostgreSQL', async () => {
+        const db = new DbPostgres('read-only-health-postgres', true);
+        const work = jest.fn(async () => undefined);
+
+        await expect(db.withWrite(work)).rejects.toBeInstanceOf(GatekeeperReadOnlyError);
+        await expect(db.start(true)).rejects.toBeInstanceOf(GatekeeperReadOnlyError);
+        expect(work).not.toHaveBeenCalled();
+        expect((db as any).pool).toBeNull();
+    });
+
+    it('reports a fixed PostgreSQL reader after guarded coordination checks', async () => {
+        const db = new DbPostgres('read-only-role-postgres', true);
+        const query = jest.fn(async (sql: string) => {
+            if (sql.includes('pg_advisory_unlock')) return { rows: [{ released: true }], rowCount: 1 };
+            if (sql.includes('FROM gatekeeper_metadata')) {
+                return { rows: [{ value: JSON.stringify({ owner: 'writer', version: 1 }) }], rowCount: 1 };
+            }
+            return { rows: [], rowCount: 0 };
+        });
+        const release = jest.fn();
+        (db as any).pool = { connect: async () => ({ query, release }) };
+
+        await expect(db.getRole()).resolves.toBe('reader');
+
+        expect(query).toHaveBeenCalledWith(
+            'SELECT value FROM gatekeeper_metadata WHERE namespace = $1 AND key = $2',
+            ['read-only-role-postgres', 'coordination'],
+        );
+        expect(release).toHaveBeenCalledWith(false);
+    });
+
     it('reports JSON memory as ready', async () => {
         const db = new DbJsonMemory('health-json-memory');
 
@@ -84,26 +115,56 @@ describe('database readiness checks', () => {
         await expect(db.isReady()).resolves.toBe(false);
     });
 
-    it('reports Postgres readiness from a lightweight query', async () => {
+    it('reports Postgres readiness from the bounded coordination read', async () => {
         const db = new DbPostgres('health-postgres');
-        const query = jest.fn<(config: { text: string; query_timeout: number }) => Promise<{ rows: Record<string, number>[] }>>()
-            .mockResolvedValue({ rows: [{ '?column?': 1 }] });
+        const query = jest.fn(async (sql: string) => {
+            if (sql.includes('pg_advisory_unlock')) return { rows: [{ released: true }], rowCount: 1 };
+            if (sql.includes('FROM gatekeeper_metadata')) {
+                return { rows: [{ value: JSON.stringify({ owner: 'writer', version: 1 }) }], rowCount: 1 };
+            }
+            return { rows: [], rowCount: 0 };
+        });
+        const release = jest.fn();
 
         await expect(db.isReady()).resolves.toBe(false);
 
         (db as any).pool = {
             query,
-            options: { max: 10 },
+            connect: async () => ({ query, release }),
+            options: { max: 10, connectionTimeoutMillis: 3_000 },
         };
         await expect(db.isReady()).resolves.toBe(true);
-        expect(query).toHaveBeenCalledWith({
-            text: 'SELECT 1',
-            query_timeout: 1_000,
-        });
+        expect(query).toHaveBeenCalledWith(
+            'SELECT value FROM gatekeeper_metadata WHERE namespace = $1 AND key = $2',
+            ['health-postgres', 'coordination'],
+        );
+        expect(release).toHaveBeenCalledWith(false);
 
         query.mockRejectedValue(new Error('postgres down'));
         await expect(db.isReady()).resolves.toBe(false);
         await expect(db.getEvents('did:test:missing')).rejects.toThrow('postgres down');
+    });
+
+    it('discards a pinned Postgres session when transaction rollback fails', async () => {
+        const db = new DbPostgres('rollback-health-postgres');
+        const query = jest.fn(async (sql: string) => {
+            if (sql === 'ROLLBACK') throw new Error('rollback failed');
+            if (sql.includes('pg_advisory_unlock')) return { rows: [{ released: true }], rowCount: 1 };
+            if (sql.includes('FROM gatekeeper_metadata')) {
+                return { rows: [{ value: JSON.stringify({ owner: (db as any).owner, version: 1 }) }], rowCount: 1 };
+            }
+            return { rows: [], rowCount: 0 };
+        });
+        const release = jest.fn();
+        (db as any).pool = {
+            connect: async () => ({ query, release }),
+        };
+
+        await expect(db.withWrite(() => (db as any).withTx(async () => {
+            throw new Error('write failed');
+        }))).rejects.toThrow('write failed');
+
+        expect(release).toHaveBeenCalledWith(true);
     });
 
     it('rejects an invalid Postgres pool limit', async () => {
@@ -156,9 +217,8 @@ describe('database readiness checks', () => {
             previous[name] = process.env[name];
         }
         Object.assign(process.env, configured);
-        const db = new DbPostgres('configured-pool');
-        jest.spyOn(db as any, 'withTx').mockResolvedValue(undefined);
-        jest.spyOn(db, 'initializeLifecycleIndex').mockResolvedValue(undefined);
+        const db = new DbPostgres('configured-pool', true);
+        jest.spyOn(db, 'withRead').mockResolvedValue(undefined);
 
         try {
             await db.start();

@@ -315,6 +315,35 @@ describe('Gatekeeper processing recovery', () => {
         } finally { await pipeline.shutdown(); }
     });
 
+    it.each(['gatekeeper_read_only', 'database_unavailable'])(
+        'keeps an import retryable when writer processing returns %s', async error => {
+            const { pipeline, gatekeeper } = fixture();
+            gatekeeper.processEvents.mockRejectedValueOnce({ error });
+            try {
+                await expect(pipeline.enqueue(request)).resolves.toMatchObject({
+                    retryable: true,
+                    dependencyUnavailable: true,
+                });
+                expect(gatekeeper.getStatus).not.toHaveBeenCalled();
+            }
+            finally { await pipeline.shutdown(); }
+        },
+    );
+
+    it('does not treat a reader status as an idle writer recovery probe', async () => {
+        const { pipeline, gatekeeper } = fixture();
+        gatekeeper.processEvents.mockResolvedValue({ busy: true });
+        gatekeeper.getStatus.mockResolvedValue({ ...status(false), role: 'reader' });
+        const pending = pipeline.enqueue(request);
+        try {
+            await nextTurn();
+            await jest.advanceTimersByTimeAsync(300_000);
+            await expect(pending).resolves.toMatchObject({ retryable: true, dependencyUnavailable: true });
+            expect(gatekeeper.processEvents).toHaveBeenCalledTimes(1);
+        }
+        finally { await pipeline.shutdown(); }
+    });
+
     it('bounds the wait and keeps all admissions paused until an idle status and successful export', async () => {
         const { pipeline, gatekeeper } = fixture();
         gatekeeper.processEvents.mockResolvedValue({ busy: true });

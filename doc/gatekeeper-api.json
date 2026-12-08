@@ -15,6 +15,21 @@
     "/ready": {
       "get": {
         "summary": "Check if the Gatekeeper service is ready.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "role",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "writer",
+                "reader"
+              ]
+            },
+            "description": "Require this instance to have the selected role."
+          }
+        ],
         "responses": {
           "200": {
             "description": "Gatekeeper service is ready.",
@@ -22,6 +37,17 @@
               "application/json": {
                 "schema": {
                   "type": "boolean"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid readiness role.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean",
+                  "example": false
                 }
               }
             }
@@ -88,6 +114,14 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "role": {
+                      "type": "string",
+                      "enum": [
+                        "writer",
+                        "reader"
+                      ],
+                      "description": "PostgreSQL write ownership for this instance. Single-instance adapters report writer."
+                    },
                     "uptimeSeconds": {
                       "type": "integer",
                       "description": "The number of seconds since the server started."
@@ -2093,33 +2127,6 @@
                   "items": {
                     "type": "string"
                   }
-                }
-              }
-            }
-          },
-          "500": {
-            "description": "Internal Server Error.",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/db/reset": {
-      "get": {
-        "summary": "Reset the database",
-        "responses": {
-          "200": {
-            "description": "The database was successfully reset.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "boolean"
                 }
               }
             }

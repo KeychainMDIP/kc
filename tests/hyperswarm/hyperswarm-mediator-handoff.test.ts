@@ -162,7 +162,6 @@ async function createIndependentOperations(count: number, registry = 'hyperswarm
         operation.signature!.signed = new Date(baseTime + (index * 1_000)).toISOString();
         operations.push(operation);
     }
-    await gatekeeper.resetDb();
     return operations;
 }
 
@@ -180,7 +179,6 @@ async function createControllerAsset(): Promise<[Operation, Operation]> {
     const controllerDid = await gatekeeper.createDID(controller);
     const asset = await helper.createAssetOp(controllerDid, keys, { registry: 'hyperswarm' });
     await gatekeeper.createDID(asset);
-    await gatekeeper.resetDb();
     return [controller, asset];
 }
 

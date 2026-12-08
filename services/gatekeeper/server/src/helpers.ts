@@ -187,6 +187,13 @@ export async function isGatekeeperReady(
     }
 }
 
+export function parseReadinessRole(value: unknown): 'writer' | 'reader' | null | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+    return value === 'writer' || value === 'reader' ? value : null;
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null;
 }

@@ -102,7 +102,7 @@ export default class DbMongo implements GatekeeperDb {
         return suffix;
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false): Promise<void> {
         this.client = new MongoClient(process.env.KC_MONGODB_URL || 'mongodb://localhost:27017/?replicaSet=rs0');
 
         try {
@@ -116,6 +116,7 @@ export default class DbMongo implements GatekeeperDb {
             await this.ensureIndex('counters', { id: 1 }, { name: 'counters_id_unique', unique: true });
             await this.ensureIndex('metadata', { id: 1 }, { name: 'metadata_id_unique', unique: true });
             await this.ensureIndex('index_changes', { seq: 1 }, { name: 'index_changes_seq_unique', unique: true });
+            if (resetDb) await this.resetDb();
             await this.ensureIndexSeqCounter();
             await this.ensureIndexEpoch();
             await this.initializeLifecycleIndex();

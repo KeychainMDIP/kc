@@ -40,3 +40,10 @@ Gatekeeper currently accepts the plain-chain registries `TBTC`, `Signet`, and `T
 | `KC_LOG_LEVEL`                 | info                 | Log level: `trace`, `debug`, `info`, `warn`, `error`, `fatal`, or `silent` |
 
 Numeric settings are validated at startup. The port must be an integer from 1 to 65535. Intervals must be integers from 0 to 35791 minutes, and the starting block must be a non-negative integer. The fee confirmation target and fallback fee must be positive integers, and the maximum fee must be a positive number.
+
+An ordinary PostgreSQL Gatekeeper writer handoff preserves the epoch and needs
+no chain replay. After an explicit Gatekeeper reset, restart this mediator after
+Gatekeeper is ready so `syncBlocks()` and the configured startup reimport run.
+Under Compose, enable the matching per-chain setting (`KC_TBTC_REIMPORT`,
+`KC_TFTC_REIMPORT`, or `KC_SIGNET_REIMPORT`) before recreating it. Restore the
+batch assets and controller dependencies needed to resolve plain-chain batch DIDs.

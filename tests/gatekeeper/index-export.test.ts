@@ -153,6 +153,14 @@ function createPostgresFixture(): AdapterFixture {
             return { rows: [], rowCount: 0 };
         }
 
+        if (text.startsWith('SET lock_timeout') || text === 'RESET lock_timeout'
+            || text.includes('pg_advisory_lock')) {
+            return { rows: [], rowCount: 0 };
+        }
+        if (text.includes('pg_advisory_unlock')) {
+            return { rows: [{ released: true }], rowCount: 1 };
+        }
+
         if (/^(SAVEPOINT|ROLLBACK TO SAVEPOINT|RELEASE SAVEPOINT)/.test(text) || text.startsWith('LOCK TABLE')) {
             return { rows: [], rowCount: 0 };
         }
@@ -183,6 +191,12 @@ function createPostgresFixture(): AdapterFixture {
         }
 
         if (text.includes('FROM gatekeeper_metadata')) {
+            if (params[1] === 'coordination') {
+                return {
+                    rows: [{ value: JSON.stringify({ owner: (db as any).owner, version: 1 }) }],
+                    rowCount: 1,
+                };
+            }
             return { rows: [{ value: indexEpoch }], rowCount: 1 };
         }
 

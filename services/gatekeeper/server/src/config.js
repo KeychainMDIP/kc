@@ -68,10 +68,21 @@ function parseDidPrefix(value) {
 }
 
 const configuredSkipPaths = parseCsv(process.env.KC_GATEKEEPER_RATE_LIMIT_SKIP_PATHS);
+const db = process.env.KC_GATEKEEPER_DB || 'redis';
+const resetDb = parseBoolean(process.env.KC_GATEKEEPER_RESET_DB, false);
+const readOnly = parseBoolean(process.env.KC_GATEKEEPER_READ_ONLY, false);
+
+if (readOnly && db !== 'postgres') {
+    throw new Error('KC_GATEKEEPER_READ_ONLY requires KC_GATEKEEPER_DB=postgres');
+}
+
+if (readOnly && resetDb) {
+    throw new Error('KC_GATEKEEPER_READ_ONLY cannot be combined with KC_GATEKEEPER_RESET_DB');
+}
 
 const config = {
     port: process.env.KC_GATEKEEPER_PORT ? parseInt(process.env.KC_GATEKEEPER_PORT) : 4224,
-    db: process.env.KC_GATEKEEPER_DB || 'redis',
+    db,
     ipfsURL: process.env.KC_IPFS_URL || 'http://localhost:5001/api/v0',
     ipfsClusterURL: process.env.KC_IPFS_CLUSTER_URL,
     ipfsClusterAuthHeader: process.env.KC_IPFS_CLUSTER_AUTH_HEADER,
@@ -81,6 +92,8 @@ const config = {
     jsonLimit: process.env.KC_GATEKEEPER_JSON_LIMIT || '4mb',
     maxOpBytes: process.env.KC_GATEKEEPER_MAX_OP_BYTES ? parseInt(process.env.KC_GATEKEEPER_MAX_OP_BYTES) : undefined,
     gcInterval: process.env.KC_GATEKEEPER_GC_INTERVAL ? parseInt(process.env.KC_GATEKEEPER_GC_INTERVAL) : 15,
+    resetDb,
+    readOnly,
     gatekeeperTrustProxy: parseBoolean(process.env.KC_GATEKEEPER_TRUST_PROXY, false),
     rateLimitEnabled: parseBoolean(process.env.KC_GATEKEEPER_RATE_LIMIT_ENABLED, false),
     rateLimitWindowValue: parsePositiveInteger(process.env.KC_GATEKEEPER_RATE_LIMIT_WINDOW_VALUE, 1),

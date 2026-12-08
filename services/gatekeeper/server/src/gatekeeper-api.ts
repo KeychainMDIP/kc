@@ -15,14 +15,19 @@ import DbJsonCache from '@mdip/gatekeeper/db/json-cache';
 import DbRedis from '@mdip/gatekeeper/db/redis';
 import DbSqlite from '@mdip/gatekeeper/db/sqlite';
 import DbMongo from '@mdip/gatekeeper/db/mongo';
-import DbPostgres from '@mdip/gatekeeper/db/postgres';
+import DbPostgres, {
+    GatekeeperDatabaseUnavailableError,
+    GatekeeperReadOnlyError,
+} from '@mdip/gatekeeper/db/postgres';
 import {
     ExpirationContinuation,
+    type GatekeeperDb,
     Operation,
     QueueReadOptions,
     ResolveDIDOptions,
 } from '@mdip/gatekeeper/types';
 import KuboClient from '@mdip/ipfs/kubo';
+import type { IPFSClient } from '@mdip/ipfs/types';
 import { childLogger } from '@mdip/common/logger';
 import ClusterClient from '@mdip/ipfs/cluster';
 import config from './config.js';
@@ -33,6 +38,7 @@ import {
     isGatekeeperReady,
     logRequest,
     parseIndexExportRequest,
+    parseReadinessRole,
     rateLimitWindowUnits,
     shouldSkipRateLimitPath,
     stopGatekeeper,
@@ -49,41 +55,15 @@ const db = (() => {
     case 'sqlite': return new DbSqlite(dbName);
     case 'mongodb': return new DbMongo(dbName);
     case 'redis': return new DbRedis(dbName);
-    case 'postgres': return new DbPostgres(dbName);
+    case 'postgres': return new DbPostgres(dbName, config.readOnly);
     case 'json':
     case 'json-cache': return new DbJsonCache(dbName);
     default: throw new Error(`Unsupported DB type: ${config.db}`);
     }
 })();
 
-await db.start();
-
-const ipfs = config.ipfsEnabled
-    ? (config.ipfsClusterURL
-        ? await ClusterClient.create({
-            kuboUrl: config.ipfsURL,
-            clusterUrl: config.ipfsClusterURL,
-            clusterAuthHeader: config.ipfsClusterAuthHeader,
-            waitUntilReady: true,
-            intervalSeconds: 5,
-            chatty: true,
-        })
-        : await KuboClient.create({
-            url: config.ipfsURL,
-            waitUntilReady: true,
-            intervalSeconds: 5,
-            chatty: true,
-        }))
-    : undefined;
-
-const gatekeeper = new Gatekeeper({
-    db,
-    ipfs,
-    didPrefix: config.didPrefix,
-    registries: config.registries,
-    maxOpBytes: config.maxOpBytes,
-    ipfsEnabled: config.ipfsEnabled,
-});
+let ipfs: IPFSClient | undefined;
+let gatekeeper: Gatekeeper;
 const startTime = new Date();
 const app = express();
 const v1router = express.Router();
@@ -159,11 +139,27 @@ if (serveClient) {
 
 let serverReady = false;
 
+v1router.use((req, res, next) => {
+    if (req.path === '/ready' || req.path === '/version' || serverReady) {
+        next();
+        return;
+    }
+    res.status(503).json({ error: 'database_unavailable', message: 'Gatekeeper is initializing' });
+});
+
 /**
  * @swagger
  * /ready:
  *   get:
  *     summary: Check if the Gatekeeper service is ready.
+ *     parameters:
+ *       - in: query
+ *         name: role
+ *         required: false
+ *         schema:
+ *           type: string
+ *           enum: [writer, reader]
+ *         description: Require this instance to have the selected role.
  *     responses:
  *       200:
  *         description: Gatekeeper service is ready.
@@ -171,6 +167,13 @@ let serverReady = false;
  *           application/json:
  *             schema:
  *               type: boolean
+ *       400:
+ *         description: Invalid readiness role.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: boolean
+ *               example: false
  *       503:
  *         description: Gatekeeper service is not ready.
  *         content:
@@ -187,8 +190,25 @@ let serverReady = false;
  */
 v1router.get('/ready', trackedRoute(async (req, res) => {
     try {
+        const requestedRole = parseReadinessRole(req.query.role);
+        if (requestedRole === null) {
+            res.status(400).json(false);
+            return;
+        }
         const ready = await isGatekeeperReady(serverReady, db);
-        res.status(ready ? 200 : 503).json(ready);
+        if (!ready || requestedRole === undefined) {
+            res.status(ready ? 200 : 503).json(ready);
+            return;
+        }
+        try {
+            const role = await getGatekeeperRole();
+            observeRole(role);
+            const hasRequestedRole = role === requestedRole;
+            res.status(hasRequestedRole ? 200 : 503).json(hasRequestedRole);
+        }
+        catch {
+            res.status(503).json(false);
+        }
     } catch (error: any) {
         res.status(500).send(error.toString());
     }
@@ -234,6 +254,10 @@ v1router.get('/version', trackedRoute(async (req, res) => {
  *             schema:
  *               type: object
  *               properties:
+ *                 role:
+ *                   type: string
+ *                   enum: [writer, reader]
+ *                   description: PostgreSQL write ownership for this instance. Single-instance adapters report writer.
  *                 uptimeSeconds:
  *                   type: integer
  *                   description: The number of seconds since the server started.
@@ -277,7 +301,7 @@ v1router.get('/version', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.get('/status', trackedRoute(async (req, res) => {
+v1router.get('/status', guardedRoute('read', async (req, res) => {
     try {
         const status = await getStatus();
         res.json(status);
@@ -457,7 +481,7 @@ v1router.get('/status', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/did', trackedRoute(async (req, res) => {
+v1router.post('/did', guardedRoute('write', async (req, res) => {
     try {
         const operation = req.body;
         let result;
@@ -745,7 +769,7 @@ v1router.post("/did/generate", trackedRoute(async (req, res) => {
  *                 error:
  *                   type: string
  */
-v1router.get('/did/:did', trackedRoute(async (req, res) => {
+v1router.get('/did/:did', guardedRoute('read', async (req, res) => {
     try {
         const options: ResolveDIDOptions = {};
         const { versionTime, versionSequence, confirm, verify } = req.query;
@@ -834,7 +858,7 @@ v1router.get('/did/:did', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/did/:did', trackedRoute(async (req, res) => {
+v1router.post('/did/:did', guardedRoute('write', async (req, res) => {
     try {
         const operation = req.body;
         const ok = await gatekeeper.updateDID(operation);
@@ -897,7 +921,7 @@ v1router.post('/did/:did', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.delete('/did/:did', trackedRoute(async (req, res) => {
+v1router.delete('/did/:did', guardedRoute('write', async (req, res) => {
     try {
         const operation = req.body;
         const ok = await gatekeeper.deleteDID(operation);
@@ -977,7 +1001,7 @@ v1router.delete('/did/:did', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/dids/', trackedRoute(async (req, res) => {
+v1router.post('/dids/', guardedRoute('read', async (req, res) => {
     try {
         const dids = await gatekeeper.getDIDs(req.body);
         res.json(dids);
@@ -1125,7 +1149,7 @@ v1router.post('/dids/', trackedRoute(async (req, res) => {
  *                 error:
  *                   type: string
  */
-v1router.post('/index/export', trackedRoute(async (req, res) => {
+v1router.post('/index/export', guardedRoute('read', async (req, res) => {
     let request: ReturnType<typeof parseIndexExportRequest>;
 
     try {
@@ -1180,7 +1204,7 @@ v1router.post('/index/export', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/dids/remove', trackedRoute(async (req, res) => {
+v1router.post('/dids/remove', guardedRoute('write', async (req, res) => {
     try {
         const dids = req.body;
         const response = await gatekeeper.removeDIDs(dids);
@@ -1254,7 +1278,7 @@ v1router.post('/dids/remove', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/dids/export', trackedRoute(async (req, res) => {
+v1router.post('/dids/export', guardedRoute('read', async (req, res) => {
     try {
         const { dids } = req.body;
         const response = await gatekeeper.exportDIDs(dids);
@@ -1375,7 +1399,7 @@ v1router.post('/dids/export', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/dids/import', trackedRoute(async (req, res) => {
+v1router.post('/dids/import', guardedRoute('write', async (req, res) => {
     try {
         const dids = req.body;
         const response = await gatekeeper.importDIDs(dids);
@@ -1455,7 +1479,7 @@ v1router.post('/dids/import', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/batch/export', trackedRoute(async (req, res) => {
+v1router.post('/batch/export', guardedRoute('read', async (req, res) => {
     try {
         const dids = req.body?.dids;
         const response = await gatekeeper.exportBatch(dids);
@@ -1588,7 +1612,7 @@ v1router.post('/batch/export', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/batch/import', trackedRoute(async (req, res) => {
+v1router.post('/batch/import', guardedRoute('write', async (req, res) => {
     try {
         const batch = req.body;
         const response = await gatekeeper.importBatch(batch, req.get('X-MDIP-Index-Epoch'));
@@ -1701,7 +1725,7 @@ v1router.post('/batch/import', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.get('/queue/:registry', trackedRoute(async (req, res) => {
+v1router.get('/queue/:registry', guardedRoute('write', async (req, res) => {
     try {
         const options: QueueReadOptions = {};
         for (const [name, maximum] of [
@@ -1817,7 +1841,7 @@ v1router.get('/queue/:registry', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/queue/:registry/clear', trackedRoute(async (req, res) => {
+v1router.post('/queue/:registry/clear', guardedRoute('write', async (req, res) => {
     try {
         const eventsOrHashes = req.body;
         const queue = await gatekeeper.clearQueue(req.params.registry, eventsOrHashes, req.get('X-MDIP-Index-Epoch'));
@@ -1853,41 +1877,12 @@ v1router.post('/queue/:registry/clear', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.get('/registries', trackedRoute(async (req, res) => {
+v1router.get('/registries', guardedRoute('write', async (req, res) => {
     try {
         const registries = await gatekeeper.listRegistries();
         res.json(registries);
     } catch (error: any) {
         log.error({ error }, 'Request error');
-        res.status(500).send(error.toString());
-    }
-}));
-
-/**
- * @swagger
- * /db/reset:
- *   get:
- *     summary: Reset the database
- *
- *     responses:
- *       200:
- *         description: The database was successfully reset.
- *         content:
- *           application/json:
- *             schema:
- *               type: boolean
- *       500:
- *         description: Internal Server Error.
- *         content:
- *           text/html:
- *             schema:
- *               type: string
- */
-v1router.get('/db/reset', trackedRoute(async (req, res) => {
-    try {
-        await gatekeeper.resetDb();
-        res.json(true);
-    } catch (error: any) {
         res.status(500).send(error.toString());
     }
 }));
@@ -1925,7 +1920,7 @@ v1router.get('/db/reset', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.get('/db/verify', trackedRoute(async (req, res) => {
+v1router.get('/db/verify', guardedRoute('write', async (req, res) => {
     try {
         const response = await gatekeeper.verifyDb();
         res.json(response);
@@ -2028,7 +2023,7 @@ v1router.get('/db/verify', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/events/process', trackedRoute(async (req, res) => {
+v1router.post('/events/process', guardedRoute('write', async (req, res) => {
     try {
         const response = await gatekeeper.processEvents(req.get('X-MDIP-Index-Epoch'));
         res.json(response);
@@ -2077,7 +2072,7 @@ v1router.post('/events/process', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/cas/json', trackedRoute(async (req, res) => {
+v1router.post('/cas/json', guardedRoute('write', async (req, res) => {
     try {
         const response = await gatekeeper.addJSON(req.body);
         res.send(response);
@@ -2172,7 +2167,7 @@ v1router.get('/cas/json/:cid', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/cas/text', express.text({ type: 'text/plain', limit: '10mb' }), trackedRoute(async (req, res) => {
+v1router.post('/cas/text', express.text({ type: 'text/plain', limit: '10mb' }), guardedRoute('write', async (req, res) => {
     try {
         const response = await gatekeeper.addText(req.body);
         res.send(response);
@@ -2267,7 +2262,7 @@ v1router.get('/cas/text/:cid', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/cas/data', express.raw({ type: 'application/octet-stream', limit: '10mb' }), trackedRoute(async (req, res) => {
+v1router.post('/cas/data', express.raw({ type: 'application/octet-stream', limit: '10mb' }), guardedRoute('write', async (req, res) => {
     try {
         const data = req.body;
         const response = await gatekeeper.addData(data);
@@ -2364,7 +2359,7 @@ v1router.get('/cas/data/:cid', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.get('/block/:registry/latest', trackedRoute(async (req, res) => {
+v1router.get('/block/:registry/latest', guardedRoute('read', async (req, res) => {
     try {
         const { registry } = req.params;
         const block = await gatekeeper.getBlock(registry);
@@ -2425,7 +2420,7 @@ v1router.get('/block/:registry/latest', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.get('/block/:registry/:blockId', trackedRoute(async (req, res) => {
+v1router.get('/block/:registry/:blockId', guardedRoute('read', async (req, res) => {
     try {
         const { registry, blockId } = req.params;
         const parsedBlockId = /^\d+$/.test(blockId) ? parseInt(blockId, 10) : blockId;
@@ -2483,7 +2478,7 @@ v1router.get('/block/:registry/:blockId', trackedRoute(async (req, res) => {
  *             schema:
  *               type: string
  */
-v1router.post('/block/:registry', trackedRoute(async (req, res) => {
+v1router.post('/block/:registry', guardedRoute('write', async (req, res) => {
     try {
         const { registry } = req.params;
         const block = req.body;
@@ -2506,6 +2501,7 @@ app.use('/api', (req, res) => {
 });
 
 let shuttingDown = false;
+const startupAbort = new AbortController();
 let gcTimer: ReturnType<typeof setTimeout> | undefined;
 let gcContinuation: ExpirationContinuation | undefined;
 let server: ReturnType<typeof app.listen> | undefined;
@@ -2529,6 +2525,61 @@ function trackedRoute(
         trackActiveWork(Promise.resolve(handler(req, res, next)));
 }
 
+function guardedRoute(
+    mode: 'read' | 'write',
+    handler: RequestHandler<Record<string, string>>,
+): RequestHandler<Record<string, string>> {
+    return trackedRoute(async (req, res, next) => {
+        try {
+            const work = () => Promise.resolve(handler(req, res, next));
+            if (db instanceof DbPostgres) {
+                await (mode === 'read' ? db.withRead(work) : db.withWrite(work));
+            }
+            else {
+                await work();
+            }
+        }
+        catch (error) {
+            if (error instanceof GatekeeperReadOnlyError) {
+                observeRole('reader');
+                res.status(503).json({ error: 'gatekeeper_read_only' });
+                return;
+            }
+            if (error instanceof GatekeeperDatabaseUnavailableError) {
+                res.status(503).json({ error: 'database_unavailable', message: error.message });
+                return;
+            }
+            throw error;
+        }
+    });
+}
+
+function createGatekeeper(): Gatekeeper {
+    return new Gatekeeper({
+        db,
+        ipfs,
+        didPrefix: config.didPrefix,
+        registries: config.registries,
+        maxOpBytes: config.maxOpBytes,
+        ipfsEnabled: config.ipfsEnabled,
+    });
+}
+
+let observedRole: 'writer' | 'reader' = 'writer';
+
+function observeRole(role: 'writer' | 'reader'): void {
+    if (role === 'reader' && observedRole === 'writer') {
+        gatekeeper = createGatekeeper();
+        gcContinuation = undefined;
+        if (gcTimer) {
+            clearTimeout(gcTimer);
+            gcTimer = undefined;
+        }
+        log.info('Gatekeeper became a reader; discarded local ingress state and stopped garbage collection');
+    }
+    observedRole = role;
+}
+
 function shutdown(exitCode = 0): Promise<void> {
     shutdownExitCode = Math.max(shutdownExitCode, exitCode);
 
@@ -2538,6 +2589,7 @@ function shutdown(exitCode = 0): Promise<void> {
 
     serverReady = false;
     shuttingDown = true;
+    startupAbort.abort();
 
     if (gcTimer) {
         clearTimeout(gcTimer);
@@ -2564,7 +2616,8 @@ function scheduleGc() {
 async function gcLoop() {
     const startedAt = Date.now();
     try {
-        const response = await runExpirationCleanup(gatekeeper, () => shuttingDown, gcContinuation);
+        const collect = () => runExpirationCleanup(gatekeeper, () => shuttingDown, gcContinuation);
+        const response = db instanceof DbPostgres ? await db.withWrite(collect) : await collect();
         gcContinuation = response.continuation;
         log.info({
             examined: response.examined, expired: response.expired, deferred: response.deferred,
@@ -2572,31 +2625,86 @@ async function gcLoop() {
         }, `DID expiration cleanup complete, waiting ${config.gcInterval} minutes`);
     }
     catch (err) {
+        if (err instanceof GatekeeperReadOnlyError) {
+            observeRole('reader');
+            return;
+        }
         // Durable agent jobs preserve partial cascades even if this pass must restart.
         gcContinuation = undefined;
         log.error({ err }, 'Error in DID expiration cleanup');
     }
     finally {
-        scheduleGc();
+        if (observedRole === 'writer') scheduleGc();
     }
 }
 
 async function getStatus() {
+    const role = await getGatekeeperRole();
+    observeRole(role);
     return {
         uptimeSeconds: Math.round((Date.now() - startTime.getTime()) / 1000),
         eventsQueue: gatekeeper.getQueueStatus(),
-        memoryUsage: process.memoryUsage()
+        memoryUsage: process.memoryUsage(),
+        role,
     };
 }
 
-async function main() {
+async function getGatekeeperRole(): Promise<'writer' | 'reader'> {
+    return db instanceof DbPostgres ? db.getRole() : 'writer';
+}
+
+async function main(resetDb = config.resetDb) {
     log.info(`Starting KeychainMDIP Gatekeeper with db (${config.db})`);
 
     if (shuttingDown) {
         return;
     }
 
-    if (config.gcInterval > 0) {
+    await new Promise<void>((resolve, reject) => {
+        const onError = (error: Error) => reject(error);
+        server = app.listen(config.port, () => {
+            server!.off('error', onError);
+            resolve();
+        });
+        server.once('error', onError);
+    });
+    log.info(`Server is listening on port ${config.port} while Gatekeeper initializes`);
+    server!.on('error', error => {
+        log.error({ error }, 'HTTP server error');
+        void shutdown(1);
+    });
+
+    if (shuttingDown) return;
+
+    ipfs = config.ipfsEnabled
+        ? (config.ipfsClusterURL
+            ? await ClusterClient.create({
+                kuboUrl: config.ipfsURL,
+                clusterUrl: config.ipfsClusterURL,
+                clusterAuthHeader: config.ipfsClusterAuthHeader,
+                waitUntilReady: true,
+                intervalSeconds: 5,
+                chatty: true,
+            })
+            : await KuboClient.create({
+                url: config.ipfsURL,
+                waitUntilReady: true,
+                intervalSeconds: 5,
+                chatty: true,
+            }))
+        : undefined;
+
+    if (shuttingDown) return;
+    if (resetDb) log.warn('Gatekeeper startup database reset is enabled');
+    await (db as GatekeeperDb).start(resetDb, startupAbort.signal);
+    if (shuttingDown) return;
+    gatekeeper = createGatekeeper();
+    observedRole = await getGatekeeperRole();
+
+    if (observedRole === 'reader') {
+        log.info('DID garbage collection disabled on reader');
+    }
+    else if (config.gcInterval > 0) {
         log.info(`Starting DID garbage collection in ${config.gcInterval} minutes`);
         scheduleGc();
     }
@@ -2606,11 +2714,20 @@ async function main() {
 
     log.info(`DID prefix: ${JSON.stringify(gatekeeper.didPrefix)}`);
     log.info(`Supported registries: ${JSON.stringify(gatekeeper.supportedRegistries)}`);
+    serverReady = true;
+    log.info(`Gatekeeper is ready on port ${config.port}`);
+}
 
-    server = app.listen(config.port, () => {
-        log.info(`Server is running on port ${config.port}`);
-        serverReady = true;
-    });
+function resetRequested(args: string[], configured: boolean, readOnly = false): boolean {
+    const count = args.filter(arg => arg === '--reset-db').length;
+    if (count > 0 && (count !== 1 || args.length !== 1)) {
+        throw new Error('Usage: node dist/gatekeeper-api.js [--reset-db]');
+    }
+    const requested = configured || count === 1;
+    if (requested && readOnly) {
+        throw new Error('Read-only Gatekeeper cannot reset the database');
+    }
+    return requested;
 }
 
 process.on('SIGTERM', () => void shutdown());
@@ -2626,7 +2743,19 @@ process.on('unhandledRejection', (reason, promise) => {
     void shutdown(1);
 });
 
-main().catch((error) => {
+let start: () => Promise<void>;
+try {
+    const resetDb = resetRequested(process.argv.slice(2), config.resetDb, config.readOnly);
+    start = () => main(resetDb);
+}
+catch (error) {
+    start = async () => {
+        log.error((error as Error).message);
+        await shutdown(1);
+    };
+}
+
+start().catch((error) => {
     if (shuttingDown) {
         return;
     }

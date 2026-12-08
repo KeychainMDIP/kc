@@ -278,7 +278,6 @@ export async function makeDependencyChain(): Promise<Operation[]> {
     const deletion = await helper.createDeleteOp(keys, assetDid);
     await gatekeeper.deleteDID(deletion);
     const operations = [controller, asset, update, deletion];
-    await gatekeeper.resetDb();
     return operations;
 }
 
@@ -311,7 +310,6 @@ export async function makeLargeAssetOperations(count: number, payloadBytes: numb
         await gatekeeper.createDID(operation);
         operations.push(operation);
     }
-    await gatekeeper.resetDb();
     return operations;
 }
 

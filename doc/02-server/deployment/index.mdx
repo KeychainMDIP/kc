@@ -71,6 +71,7 @@ Copy those values to `KC_UID` and `KC_GID` in `.env`. At minimum, also review:
 | `KC_KEYMASTER_DID_PREFIX` | Prefix embedded in new signed create operations |
 | `KC_IPFS_ENABLE` | Enables or disables the IPFS profile and CAS storage |
 | `KC_GATEKEEPER_DB` | Gatekeeper database adapter |
+| `KC_GATEKEEPER_READ_ONLY` | PostgreSQL only: keep this Gatekeeper as a fixed reader |
 | `KC_KEYMASTER_DB` | Keymaster wallet database adapter |
 | `KC_HYPR_DB` | Hyperswarm sync-store adapter |
 | `KC_SEARCH_SERVER_DB` | Search read-model adapter |
@@ -243,10 +244,6 @@ server {
         proxy_pass http://127.0.0.1:4224;
     }
 
-    location = /api/v1/registries {
-        proxy_pass http://127.0.0.1:4224;
-    }
-
     location ^~ /api/v1/did/ {
         limit_except GET { deny all; }
         proxy_pass http://127.0.0.1:4224;
@@ -263,6 +260,32 @@ server {
 ```
 
 Do not expose Gatekeeper's write, queue, database-reset, import, block, or CAS mutation endpoints without authentication and authorization appropriate to the deployment.
+
+### PostgreSQL reader pools
+
+After a compatible PostgreSQL writer has initialized the namespace, instances
+started with `KC_GATEKEEPER_READ_ONLY=true` remain readers and never claim
+ownership. They reject startup reset and do not run lifecycle backfill or
+expiration cleanup. Restart without the setting to permit promotion.
+
+A layer-7 load balancer can use two target groups:
+
+- check the readable group directly with `/api/v1/ready?role=reader`;
+- check the writer group directly with `/api/v1/ready?role=writer`;
+- send unmatched traffic to the writer; and
+- send only the documented method-and-path read allowlist to the readable
+  group.
+
+HTTP method alone is insufficient for routing application requests because
+some GET routes are writer-only and some POST export routes are reader-safe.
+The role health checks use HTTP status and do not require parsing their JSON
+response. Keep the health-check URLs out of shared-listener routing rules,
+because products that ignore query strings when routing could otherwise send
+the writer check to the readable group. The load balancer must support
+independent health checks for the same backend and route by both method and
+path. See the
+[Gatekeeper rolling-update guide](https://github.com/KeychainMDIP/kc/blob/main/services/gatekeeper/server/README.md#postgresql-rolling-updates)
+for the exact allowlist and failure behavior.
 
 If the public service is behind a trusted reverse proxy, set the relevant `*_TRUST_PROXY` option and configure API rate limiting. Do not enable trust-proxy handling for untrusted direct traffic.
 

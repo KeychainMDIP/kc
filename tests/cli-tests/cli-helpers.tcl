@@ -10,11 +10,10 @@ proc reset_test_wallet {} {
 
 proc finish_cli_test {{credentials false}} {
     global argv timeout
-    spawn bash admin reset-db
+    spawn bash -c {KC_GATEKEEPER_RESET_DB=true docker compose up -d --force-recreate gatekeeper >/dev/null && until [ "$(curl -fsS http://localhost:${KC_GATEKEEPER_PORT:-4224}/api/v1/ready)" = true ]; do sleep 1; done}
     expect {
-        "true" { send_user "\n✅ DB Reset Complete!\n" }
+        eof { send_user "\n✅ DB Reset Complete!\n" }
         timeout { error "Database reset timed out" }
-        eof { error "Database reset finished without confirmation" }
     }
 
     switch -- [lindex $argv 0] {
@@ -22,7 +21,7 @@ proc finish_cli_test {{credentials false}} {
             exec docker compose exec -T keymaster rm -f /app/keymaster/data/wallet.json 2>@stderr
         }
         --ci-redis {
-            exec docker compose exec -T redis redis-cli flushall 2>@stderr
+            exec docker compose exec -T redis redis-cli del wallet 2>@stderr
         }
         default { return }
     }

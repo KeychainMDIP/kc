@@ -32,6 +32,17 @@ then continues running normally:
 
 See the [Search Server reset documentation](https://github.com/KeychainMDIP/kc/blob/main/services/search-server/README.md#resetting-the-search-database) before using this destructive option.
 
+Gatekeeper uses a separate destructive startup option:
+
+```bash
+./start-node gatekeeper --reset-gatekeeper-db
+```
+
+It resets Gatekeeper during startup and then leaves that process running. Do not
+leave the corresponding environment setting enabled in a restart template; it
+would reset again on every restart. See the [Gatekeeper rolling update and reset
+guide](services/gatekeeper/server/README.md#postgresql-rolling-updates).
+
 REST API references: [Gatekeeper OpenAPI](doc/gatekeeper-api.json) and [Keymaster OpenAPI](doc/keymaster-api.json).
 
 ### Local Development (for developers)
@@ -230,7 +241,6 @@ Commands:
   list-registries                                              List supported registries
   perf-test [full]                                             DID resolution performance test
   process-events                                               Process events queue
-  reset-db                                                     Reset the database to empty
   resolve-did <did> [confirm]                                  Return document associated with DID
   show-queue <registry>                                        Show queue for a registry
   verify-db                                                    Verify all the DIDs in the db

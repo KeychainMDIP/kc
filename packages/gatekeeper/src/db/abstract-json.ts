@@ -67,7 +67,8 @@ export abstract class AbstractJson implements GatekeeperDb {
         return record;
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false): Promise<void> {
+        if (resetDb) await this.resetDb();
         await this.initializeLifecycleIndex();
     }
 

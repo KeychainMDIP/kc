@@ -215,6 +215,23 @@ describe('indexed expiration collection', () => {
         await expect(gatekeeper.collectExpiredDIDs({ continuation: { ...pass, epoch: 'old' } })).rejects.toThrow('reset');
     });
 
+    it('invalidates a cleanup pass if the database resets after selecting candidates', async () => {
+        const { db, gatekeeper, agent, asset } = await fixture();
+        const owner = await agent();
+        await asset(owner, new Date(Date.now() - 1000).toISOString());
+        const query = db.getDueDIDs.bind(db);
+        jest.spyOn(db, 'getDueDIDs').mockImplementationOnce(async (...args) => {
+            const rows = await query(...args);
+            await db.resetDb();
+            return rows;
+        });
+        const remove = jest.spyOn(db, 'deleteEvents');
+        await expect(gatekeeper.collectExpiredDIDs()).rejects.toMatchObject({
+            cause: expect.objectContaining({ message: 'Expiration pass invalidated by database reset' }),
+        });
+        expect(remove).not.toHaveBeenCalled();
+    });
+
     it('prunes direct dependents before a custom-prefix agent with limit one', async () => {
         const { db, gatekeeper, agent, asset } = await fixture();
         const owner = await agent(new Date(Date.now() - 1000).toISOString(), 'did:custom');
@@ -465,19 +482,6 @@ describe('indexed expiration collection', () => {
         expect(await collect(gatekeeper, 2)).toMatchObject({ expired: 2 });
     });
 
-    it('keeps expiry state and interrupted jobs when reset fails before mutation', async () => {
-        const { db, gatekeeper, agent, asset } = await fixture();
-        const owner = await agent(new Date(Date.now() - 1000).toISOString());
-        await asset(owner);
-        await gatekeeper.collectExpiredDIDs({ limit: 1 });
-        const jobs = await db.getExpirationJobs(1);
-        const spy = jest.spyOn(db, 'resetDb').mockRejectedValueOnce(new Error('reset failed'));
-        await expect(gatekeeper.resetDb()).rejects.toThrow('reset failed');
-        expect(await db.getExpirationJobs(1)).toStrictEqual(jobs);
-        spy.mockRestore();
-        expect(await collect(gatekeeper, 1)).toMatchObject({ expired: 2 });
-    });
-
     it('preserves successful deletion counts if a later progress write fails', async () => {
         const { db, gatekeeper, agent, asset } = await fixture();
         const owner = await agent(new Date(Date.now() - 1000).toISOString());
@@ -535,59 +539,6 @@ describe('indexed expiration collection', () => {
         release.resolve();
         await cleanup;
         expect(await audit).toMatchObject({ verified: 1, expired: 0, invalid: 0 });
-    });
-
-    it('serializes a deletion with reset and invalidates the old pass', async () => {
-        const { db, gatekeeper, agent, asset } = await fixture();
-        const owner = await agent();
-        const due = await asset(owner, new Date(Date.now() - 1000).toISOString());
-        const entered = latch();
-        const release = latch();
-        const remove = db.deleteEvents.bind(db);
-        jest.spyOn(db, 'deleteEvents').mockImplementation(async (...args) => {
-            if (args[0] === due) { entered.resolve(); await release.promise; }
-            return remove(...args);
-        });
-        const reset = jest.spyOn(db, 'resetDb');
-        const cleanup = gatekeeper.collectExpiredDIDs().catch(error => error as Error);
-        await entered.promise;
-        const resetting = gatekeeper.resetDb();
-        await Promise.resolve();
-        expect(reset).not.toHaveBeenCalled();
-        release.resolve();
-        await resetting;
-        expect(await cleanup).toBeInstanceOf(Error);
-        expect(await gatekeeper.getDIDs()).toStrictEqual([]);
-    });
-
-    it('does not write selected expiry candidates after reset has replaced the store', async () => {
-        const { db, gatekeeper, agent, asset } = await fixture();
-        const owner = await agent();
-        await asset(owner, new Date(Date.now() - 1000).toISOString());
-        const entered = latch();
-        const release = latch();
-        const selected = latch();
-        const reset = db.resetDb.bind(db);
-        jest.spyOn(db, 'resetDb').mockImplementation(async () => {
-            entered.resolve();
-            await release.promise;
-            return reset();
-        });
-        const query = db.getDueDIDs.bind(db);
-        jest.spyOn(db, 'getDueDIDs').mockImplementation(async (...args) => {
-            const page = await query(...args);
-            selected.resolve();
-            return page;
-        });
-        const remove = jest.spyOn(db, 'deleteEvents');
-        const resetting = gatekeeper.resetDb();
-        await entered.promise;
-        const cleanup = gatekeeper.collectExpiredDIDs().catch(error => error as Error);
-        await selected.promise;
-        release.resolve();
-        await resetting;
-        expect(await cleanup).toBeInstanceOf(Error);
-        expect(remove).not.toHaveBeenCalled();
     });
 
     it('copies a create operation before waiting for its graph boundary', async () => {
