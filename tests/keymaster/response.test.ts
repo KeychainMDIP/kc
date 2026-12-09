@@ -352,22 +352,19 @@ describe('credential validity periods', () => {
         }, victor, { registry: 'local' });
     }
 
-    it.each(cases)('selects only current credentials: %s', async (_name, validity, expected) => {
+    it.each(cases)('selects and independently verifies credential validity: %s', async (_name, validity, expected) => {
         const vc = await createSignedCredential(validity);
-        const responseDID = await keymaster.createResponse(challenge, { registry: 'local' });
-        const { response } = await keymaster.decryptJSON(responseDID) as { response: ChallengeResponse };
+        const selectionDID = await keymaster.createResponse(challenge, { registry: 'local' });
+        const { response } = await keymaster.decryptJSON(selectionDID) as { response: ChallengeResponse };
 
         expect(response.match).toBe(expected);
         expect(response.credentials.map(pair => pair.vc)).toStrictEqual(expected ? [vc] : []);
         expect(response.fulfilled).toBe(expected ? 1 : 0);
         expect((await keymaster.loadWallet()).ids.Bob.held).toContain(vc);
-    });
 
-    it.each(cases)('independently verifies the signed validity window: %s', async (_name, validity, expected) => {
-        const vc = await createSignedCredential(validity);
-        const responseDID = await presentCredential(vc);
+        const verificationDID = await presentCredential(vc);
         await keymaster.setCurrentId('Victor');
-        const result = await keymaster.verifyResponse(responseDID, { publish: false });
+        const result = await keymaster.verifyResponse(verificationDID, { publish: false });
 
         expect(result.match).toBe(expected);
         expect(result.vps).toHaveLength(expected ? 1 : 0);

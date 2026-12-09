@@ -47,6 +47,9 @@ npm run lint
 npm test
 ```
 
+`npm test` omits coverage for faster local feedback. CI runs
+`npm run test:coverage` to produce the coverage report.
+
 During development, pass a test path to the root Jest command, for example:
 
 ```bash

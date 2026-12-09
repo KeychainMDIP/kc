@@ -8,7 +8,8 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --experimental-vm-modules node_modules/.bin/jest --runInBand --verbose --coverage",
+    "test": "node --experimental-vm-modules node_modules/.bin/jest --maxWorkers=2",
+    "test:coverage": "node --experimental-vm-modules node_modules/.bin/jest --maxWorkers=2 --coverage",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate-openapi": "node swaggerConf.js",
     "lint": "eslint eslint.config.mjs jest.config.js swaggerConf.js apps demo packages scripts services tests",
