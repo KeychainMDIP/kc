@@ -156,6 +156,8 @@ Polls are DID objects that follow a provided template to provide options, and co
     did:test:z3v8AuaYFc3SZXkXyYxBxdGb1EuC5hV2BcjfMhemYMg56ztyAJx
     ```
 
+    Use `-r, --registry <registry>` to choose the ballot's registry. The ballot uses Keymaster's default registry if you omit the flag. With `--registry local`, the voter and poll controller must use the same Gatekeeper.
+
 1. Once vote DIDs are collected, the poll controller can add them to the poll results with `update-poll`, using only the vote's (not the voter's) DID:
 
     ```sh

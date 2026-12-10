@@ -329,17 +329,19 @@ program
 program
     .command('encrypt-message <message> <did>')
     .description('Encrypt a message for a DID')
-    .action(async (msg, did) => {
-        const cipherDid = await keymaster.encryptMessage(msg, did);
+    .option('-r, --registry <registry>', 'registry to use', parseRegistry)
+    .action(async (msg, did, { registry }) => {
+        const cipherDid = await keymaster.encryptMessage(msg, did, { registry });
         console.log(cipherDid);
     });
 
 program
     .command('encrypt-file <file> <did>')
     .description('Encrypt a file for a DID')
-    .action(async (file, did) => {
+    .option('-r, --registry <registry>', 'registry to use', parseRegistry)
+    .action(async (file, did, { registry }) => {
         const contents = fs.readFileSync(file).toString();
-        const cipherDid = await keymaster.encryptMessage(contents, did);
+        const cipherDid = await keymaster.encryptMessage(contents, did, { registry });
         console.log(cipherDid);
     });
 
@@ -815,8 +817,9 @@ program
 program
     .command('vote-poll <poll> <vote> [spoil]')
     .description('Vote in a poll')
-    .action(async (poll, vote, spoil) => {
-        const did = await keymaster.votePoll(poll, Number(vote), { spoil: spoil !== undefined });
+    .option('-r, --registry <registry>', 'registry to use', parseRegistry)
+    .action(async (poll, vote, spoil, { registry }) => {
+        const did = await keymaster.votePoll(poll, Number(vote), { spoil: spoil !== undefined, registry });
         console.log(did);
     });
 

@@ -1,11 +1,18 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 describe('Keychain CLI dispatch', () => {
     const requests: { path: string; body: unknown }[] = [];
     const resultDid = 'did:test:created';
+    const didPaths = new Set([
+        '/api/v1/challenge',
+        '/api/v1/response',
+        '/api/v1/keys/encrypt/message',
+        '/api/v1/polls/test-poll/vote',
+    ]);
     const server = createServer(async (request, response) => {
         response.setHeader('Content-Type', 'application/json');
 
@@ -14,7 +21,7 @@ describe('Keychain CLI dispatch', () => {
             return;
         }
 
-        if (request.method === 'POST' && (request.url === '/api/v1/challenge' || request.url === '/api/v1/response')) {
+        if (request.method === 'POST' && request.url && didPaths.has(request.url)) {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(chunk);
             requests.push({ path: request.url, body: JSON.parse(Buffer.concat(chunks).toString()) });
@@ -83,6 +90,36 @@ describe('Keychain CLI dispatch', () => {
             path: '/api/v1/response',
             body: { challenge: 'did:test:challenge', options: {} },
         },
+        {
+            args: ['encrypt-message', 'hello', 'did:test:recipient', '--registry', 'local'],
+            path: '/api/v1/keys/encrypt/message',
+            body: { msg: 'hello', receiver: 'did:test:recipient', options: { registry: 'local' } },
+        },
+        {
+            args: ['encrypt-message', 'hello', 'did:test:recipient'],
+            path: '/api/v1/keys/encrypt/message',
+            body: { msg: 'hello', receiver: 'did:test:recipient', options: {} },
+        },
+        {
+            args: ['encrypt-file', 'share/schema/email.json', 'did:test:recipient', '-r', 'local'],
+            path: '/api/v1/keys/encrypt/message',
+            body: { msg: readFileSync('share/schema/email.json', 'utf8'), receiver: 'did:test:recipient', options: { registry: 'local' } },
+        },
+        {
+            args: ['vote-poll', 'test-poll', '2', '--registry=local'],
+            path: '/api/v1/polls/test-poll/vote',
+            body: { vote: 2, options: { spoil: false, registry: 'local' } },
+        },
+        {
+            args: ['vote-poll', 'test-poll', '2', 'spoil', '-r', 'local'],
+            path: '/api/v1/polls/test-poll/vote',
+            body: { vote: 2, options: { spoil: true, registry: 'local' } },
+        },
+        {
+            args: ['vote-poll', 'test-poll', '2'],
+            path: '/api/v1/polls/test-poll/vote',
+            body: { vote: 2, options: { spoil: false } },
+        },
     ])('sends the expected Keymaster request for $args', async ({ args, path, body }) => {
         const { exitCode, stdout, stderr } = await runCli(...args);
 
@@ -92,8 +129,13 @@ describe('Keychain CLI dispatch', () => {
         expect(requests.shift()).toEqual({ path, body });
     });
 
-    it('rejects an explicitly empty registry before creating a response', async () => {
-        const { exitCode, stderr } = await runCli('create-response', 'did:test:challenge', '--registry=');
+    it.each([
+        { args: ['create-response', 'did:test:challenge'] },
+        { args: ['encrypt-message', 'hello', 'did:test:recipient'] },
+        { args: ['encrypt-file', 'share/schema/email.json', 'did:test:recipient'] },
+        { args: ['vote-poll', 'test-poll', '2'] },
+    ])('rejects an explicitly empty registry for $args', async ({ args }) => {
+        const { exitCode, stderr } = await runCli(...args, '--registry=');
 
         expect(exitCode).toBe(1);
         expect(stderr).toContain('registry must not be empty');
