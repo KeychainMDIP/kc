@@ -121,6 +121,7 @@ export default class Gatekeeper implements GatekeeperInterface {
     private isProcessingEvents: boolean;
     private ipfs?: IPFSClient;
     private cipher: GatekeeperCipher;
+    private readonly verifySignatureDigest: NonNullable<GatekeeperOptions['verifySignatureDigest']>;
     readonly didPrefix: string;
     private log: LoggerLike;
     private readonly maxOpBytes: number;
@@ -174,6 +175,7 @@ export default class Gatekeeper implements GatekeeperInterface {
             this.ipfs = options.ipfs;
         }
         this.cipher = new GatekeeperCipher();
+        this.verifySignatureDigest = options.verifySignatureDigest ?? ((...args) => this.cipher.verifySig(...args));
         this.didPrefix = options.didPrefix || 'did:test';
         this.maxOpBytes = options.maxOpBytes || 64 * 1024; // 64KB
         this.maxQueueSize = options.maxQueueSize || 100;
@@ -640,7 +642,7 @@ export default class Gatekeeper implements GatekeeperInterface {
             const hash = this.cipher.hashJSON(unsigned);
             let valid: boolean;
             try {
-                valid = this.cipher.verifySig(hash, signature.value, jwk);
+                valid = await this.verifySignatureDigest(hash, signature.value, jwk);
             } catch (error) {
                 throw new IncompleteDatabaseAuditError(did, 'unsupported cryptographic input', error);
             }
@@ -936,9 +938,9 @@ export default class Gatekeeper implements GatekeeperInterface {
         return true;
     }
 
-    private verifySignature(msgHash: string, value: string, publicJwk: NonNullable<Operation['publicJwk']>): boolean {
+    private async verifySignature(msgHash: string, value: string, publicJwk: NonNullable<Operation['publicJwk']>): Promise<boolean> {
         try {
-            return this.cipher.verifySig(msgHash, value, publicJwk);
+            return await this.verifySignatureDigest(msgHash, value, publicJwk);
         }
         catch {
             return false;

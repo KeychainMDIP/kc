@@ -4,6 +4,7 @@ Gatekeeper is a node library for the MDIP.
 It manages a local database of DIDs on the MDIP network.
 Gatekeeper verifies secp256k1 signatures with the native Node binding when available
 and uses the Noble verifier on other platforms for portability.
+Node hosts can supply `verifySignatureDigest` to run these checks asynchronously.
 Gatekeeper functions are used to Create, Read, Update, and Delete DIDs (CRUD).
 
 ## Installation

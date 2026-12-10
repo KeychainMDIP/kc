@@ -316,6 +316,7 @@ export interface GatekeeperOptions {
     maxQueueSize?: number,
     registries?: string[],
     ipfsEnabled?: boolean,
+    verifySignatureDigest?: (hash: string, signature: string, key: EcdsaJwkPublic) => boolean | Promise<boolean>,
 }
 
 export interface CheckDIDsOptions {

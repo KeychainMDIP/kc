@@ -7,6 +7,7 @@ import { EventEmitter } from 'events';
 import rateLimit from 'express-rate-limit';
 
 import Gatekeeper, {
+    GatekeeperSignatureWorker,
     MAX_OPERATION_PAGE_BYTES,
     MAX_OPERATION_PAGE_COUNT,
     QUEUE_OPERATION_EXCEEDS_PAGE_LIMIT,
@@ -76,6 +77,7 @@ const ipfs = config.ipfsEnabled
         }))
     : undefined;
 
+const signatureWorker = new GatekeeperSignatureWorker();
 const gatekeeper = new Gatekeeper({
     db,
     ipfs,
@@ -83,6 +85,7 @@ const gatekeeper = new Gatekeeper({
     registries: config.registries,
     maxOpBytes: config.maxOpBytes,
     ipfsEnabled: config.ipfsEnabled,
+    verifySignatureDigest: signatureWorker.verify,
 });
 const startTime = new Date();
 const app = express();
@@ -2544,9 +2547,9 @@ function shutdown(exitCode = 0): Promise<void> {
         gcTimer = undefined;
     }
 
-    shutdownPromise = stopGatekeeper(server, activeWork, db).finally(() => {
-        process.exit(shutdownExitCode);
-    });
+    shutdownPromise = stopGatekeeper(server, activeWork, db)
+        .then(() => signatureWorker.stop())
+        .finally(() => process.exit(shutdownExitCode));
 
     return shutdownPromise;
 }

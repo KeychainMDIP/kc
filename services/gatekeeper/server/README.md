@@ -6,6 +6,8 @@ The Gatekeeper ensures that only valid and verified operations are added to the 
 
 Operations come from Keymaster clients such as end-user wallets and network mediators such as the Hyperswarm mediator (used to distribute operations between nodes) and Bitcoin mediator (used to impose an objective order on operations for network consensus).
 
+The server verifies secp256k1 signatures in one worker thread. Gatekeeper still resolves signing keys and applies events in order. Requests use the inline verifier if the worker is unavailable or its queue is full.
+
 ## Environment variables
 
 | variable | default | description |
