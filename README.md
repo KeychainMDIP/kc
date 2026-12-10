@@ -128,7 +128,7 @@ Commands:
   create-id [options] <name>               Create a new decentralized ID
   create-poll [options] <file>             Create a poll
   create-poll-template                     Create a poll template
-  create-response <challenge>              Create a response to a challenge
+  create-response [options] <challenge>    Create a response to a challenge
   create-schema [options] <file>           Create a schema from a file
   create-schema-template <schema>          Create a template from a schema
   create-wallet                            Create a new wallet (or show existing wallet)

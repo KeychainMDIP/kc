@@ -1,4 +1,4 @@
-import { program } from 'commander';
+import { InvalidArgumentError, program } from 'commander';
 import fs from 'fs';
 import dotenv from 'dotenv';
 
@@ -12,6 +12,13 @@ const UPDATE_OK = "OK";
 const UPDATE_FAILED = "Update failed";
 const NAME_OPTIONS = new Set(['-n', '--name']);
 const VALUE_OPTIONS = new Set(['-n', '--name', '-r', '--registry']);
+
+function parseRegistry(registry) {
+    if (!registry.trim()) {
+        throw new InvalidArgumentError('registry must not be empty');
+    }
+    return registry;
+}
 
 function hasNameOption(args) {
     return args.some(arg => NAME_OPTIONS.has(arg) || arg.startsWith('--name='));
@@ -385,10 +392,11 @@ program
     .description('Create a challenge (optionally from a file)')
     // eslint-disable-next-line
     .option('-n, --name <name>', 'DID name')
+    .option('-r, --registry <registry>', 'registry to use', parseRegistry)
     .action(async (file, options) => {
-        const { name } = options;
+        const { name, registry } = options;
         const challenge = file ? JSON.parse(fs.readFileSync(file).toString()) : undefined;
-        const did = await keymaster.createChallenge(challenge, { name });
+        const did = await keymaster.createChallenge(challenge, { name, registry });
         console.log(did);
     });
 
@@ -396,10 +404,11 @@ program
     .command('create-challenge-cc <did>')
     .description('Create a challenge from a credential DID')
     .option('-n, --name <name>', 'DID name')
+    .option('-r, --registry <registry>', 'registry to use', parseRegistry)
     .action(async (credentialDID, options) => {
-        const { name } = options;
+        const { name, registry } = options;
         const challenge = { credentials: [{ schema: credentialDID }] };
-        const did = await keymaster.createChallenge(challenge, { name });
+        const did = await keymaster.createChallenge(challenge, { name, registry });
         console.log(did);
     });
 
@@ -502,8 +511,9 @@ program
 program
     .command('create-response <challenge>')
     .description('Create a response to a challenge')
-    .action(async (challenge) => {
-        const did = await keymaster.createResponse(challenge);
+    .option('-r, --registry <registry>', 'registry to use', parseRegistry)
+    .action(async (challenge, { registry }) => {
+        const did = await keymaster.createResponse(challenge, { registry });
         console.log(did);
     });
 
