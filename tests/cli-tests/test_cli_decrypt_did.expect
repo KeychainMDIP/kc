@@ -1,0 +1,195 @@
+#!/usr/bin/env expect
+
+# Set timeout to avoid infinite waits
+set timeout 30
+
+source [file join [file dirname [info script]] cli-helpers.tcl]
+reset_test_wallet
+
+#debugger
+log_user 1
+
+set sender_alias "qa-decrypt-sender"
+set recipient_alias "qa-decrypt-recipient"
+set bystander_alias "qa-decrypt-bystander"
+set secret_message "Secret MDIP message for decrypt-did test"
+
+# 1. Create sender identity
+spawn bash kc create-id -r local "$sender_alias"
+
+expect {
+    -re {(did:test:[a-zA-Z0-9]+)} {
+        set sender_did $expect_out(1,string)
+        puts "\n✅ Captured sender DID: $sender_did"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for sender create-id output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without finding sender DID"
+        exit 1
+    }
+}
+
+# 2. Create recipient identity
+spawn bash kc create-id -r local "$recipient_alias"
+
+expect {
+    -re {(did:test:[a-zA-Z0-9]+)} {
+        set recipient_did $expect_out(1,string)
+        puts "\n✅ Captured recipient DID: $recipient_did"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for recipient create-id output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without finding recipient DID"
+        exit 1
+    }
+}
+
+# 3. Create third-party bystander identity (neither sender nor recipient)
+spawn bash kc create-id -r local "$bystander_alias"
+
+expect {
+    -re {(did:test:[a-zA-Z0-9]+)} {
+        set bystander_did $expect_out(1,string)
+        puts "\n✅ Captured bystander DID: $bystander_did"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for bystander create-id output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without finding bystander DID"
+        exit 1
+    }
+}
+
+# 4. Switch to sender and encrypt a message for the recipient
+spawn bash kc use-id "$sender_alias"
+
+expect {
+    -re "OK|$sender_alias" {
+        puts "\n✅ Switched to sender ID: $sender_alias"
+    }
+    timeout {
+        puts "\n❌ Timeout switching to sender ID"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached while switching to sender ID"
+        exit 1
+    }
+}
+
+spawn bash -c "kc encrypt-message \"$secret_message\" \"$recipient_alias\""
+
+expect {
+    -re {(did:test:[a-zA-Z0-9]+)} {
+        set message_did $expect_out(1,string)
+        puts "\n✅ Captured encrypted message DID: $message_did"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for encrypt-message output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without finding encrypted message DID"
+        exit 1
+    }
+}
+
+if {$message_did eq ""} {
+    puts "No encrypted message DID was captured! \n❌"
+    exit 1
+}
+
+# 5. Negative test: bystander (unauthorized third party) attempts to decrypt
+spawn bash kc use-id "$bystander_alias"
+
+expect {
+    -re "OK|$bystander_alias" {
+        puts "\n✅ Switched to bystander ID: $bystander_alias"
+    }
+    timeout {
+        puts "\n❌ Timeout switching to bystander ID"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached while switching to bystander ID"
+        exit 1
+    }
+}
+
+spawn bash kc decrypt-did $message_did
+
+expect {
+    -re "(cannot decrypt|error|Error|not authorized|failed)" {
+        puts "\n✅ Properly rejected decryption by unauthorized bystander"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for unauthorized decrypt-did output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without rejection message"
+        exit 1
+    }
+}
+
+# 6. Switch to recipient identity and decrypt the message DID
+spawn bash kc use-id "$recipient_alias"
+
+expect {
+    -re "OK|$recipient_alias" {
+        puts "\n✅ Switched to recipient ID: $recipient_alias"
+    }
+    timeout {
+        puts "\n❌ Timeout switching to recipient ID"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached while switching to recipient ID"
+        exit 1
+    }
+}
+
+spawn bash kc decrypt-did $message_did
+
+expect {
+    -re "$secret_message" {
+        puts "\n✅ Successfully decrypted message: $secret_message"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for decrypt-did output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without finding decrypted message"
+        exit 1
+    }
+}
+
+# 7. Negative test: attempt to decrypt a nonexistent DID
+set bad_did "did:test:nonexistent000000000000"
+spawn bash kc decrypt-did $bad_did
+
+expect {
+    -re "(cannot decrypt|cannot resolve|error|Error)" {
+        puts "\n✅ Properly handled nonexistent DID: $bad_did"
+    }
+    timeout {
+        puts "\n❌ Timeout waiting for nonexistent DID output"
+        exit 1
+    }
+    eof {
+        puts "\n❌ End of file reached without error output"
+        exit 1
+    }
+}
+
+# Clean up
+finish_cli_test true
