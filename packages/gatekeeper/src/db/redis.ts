@@ -110,13 +110,14 @@ export default class DbRedis implements GatekeeperDb {
         this.lastRedisErrorLogAt = 0;
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false): Promise<void> {
         const url = process.env.KC_REDIS_URL || 'redis://localhost:6379';
         this.redis = new Redis(url);
         this.redis.on('error', error => this.logRedisConnectionError(error));
 
         try {
             await this.redis.ping();
+            if (resetDb) await this.resetDb();
             await this.ensureDidIndex();
             await this.ensureIndexEpoch();
             await this.initializeLifecycleIndex();

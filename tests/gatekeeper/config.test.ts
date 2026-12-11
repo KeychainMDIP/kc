@@ -14,6 +14,8 @@ const CONFIG_ENV_KEYS = [
     'KC_GATEKEEPER_JSON_LIMIT',
     'KC_GATEKEEPER_MAX_OP_BYTES',
     'KC_GATEKEEPER_GC_INTERVAL',
+    'KC_GATEKEEPER_RESET_DB',
+    'KC_GATEKEEPER_READ_ONLY',
     'KC_GATEKEEPER_TRUST_PROXY',
     'KC_GATEKEEPER_RATE_LIMIT_ENABLED',
     'KC_GATEKEEPER_RATE_LIMIT_WINDOW_VALUE',
@@ -57,6 +59,8 @@ describe('gatekeeper server config', () => {
             jsonLimit: '4mb',
             maxOpBytes: undefined,
             gcInterval: 15,
+            resetDb: false,
+            readOnly: false,
             gatekeeperTrustProxy: false,
             rateLimitEnabled: false,
             rateLimitWindowValue: 1,
@@ -80,6 +84,7 @@ describe('gatekeeper server config', () => {
             KC_GATEKEEPER_JSON_LIMIT: '10mb',
             KC_GATEKEEPER_MAX_OP_BYTES: '123',
             KC_GATEKEEPER_GC_INTERVAL: '30',
+            KC_GATEKEEPER_RESET_DB: 'true',
             KC_GATEKEEPER_TRUST_PROXY: 'true',
             KC_GATEKEEPER_RATE_LIMIT_ENABLED: 'true',
             KC_GATEKEEPER_RATE_LIMIT_WINDOW_VALUE: '2',
@@ -99,6 +104,8 @@ describe('gatekeeper server config', () => {
             jsonLimit: '10mb',
             maxOpBytes: 123,
             gcInterval: 30,
+            resetDb: true,
+            readOnly: false,
             gatekeeperTrustProxy: true,
             rateLimitEnabled: true,
             rateLimitWindowValue: 2,
@@ -107,6 +114,43 @@ describe('gatekeeper server config', () => {
             rateLimitWhitelist: ['one', 'two'],
             rateLimitSkipPaths: ['/one', '/two'],
         });
+    });
+
+    it.each([
+        [undefined, false],
+        ['', false],
+        ['false', false],
+        ['invalid', false],
+        ['TRUE', true],
+    ])('requires explicit true to reset at startup (%s)', async (value, expected) => {
+        const env: Record<string, string> = {};
+        if (value !== undefined) env.KC_GATEKEEPER_RESET_DB = value;
+        expect((await importConfig(env)).resetDb).toBe(expected);
+    });
+
+    it.each([
+        [undefined, false],
+        ['', false],
+        ['false', false],
+        ['invalid', false],
+        [' TRUE ', true],
+    ])('requires explicit true for read-only mode (%s)', async (value, expected) => {
+        const env: Record<string, string> = { KC_GATEKEEPER_DB: 'postgres' };
+        if (value !== undefined) env.KC_GATEKEEPER_READ_ONLY = value;
+        expect((await importConfig(env)).readOnly).toBe(expected);
+    });
+
+    it('rejects read-only mode for non-PostgreSQL adapters', async () => {
+        await expect(importConfig({ KC_GATEKEEPER_DB: 'redis', KC_GATEKEEPER_READ_ONLY: 'true' }))
+            .rejects.toThrow('KC_GATEKEEPER_READ_ONLY requires KC_GATEKEEPER_DB=postgres');
+    });
+
+    it('rejects read-only mode with startup reset', async () => {
+        await expect(importConfig({
+            KC_GATEKEEPER_DB: 'postgres',
+            KC_GATEKEEPER_READ_ONLY: 'true',
+            KC_GATEKEEPER_RESET_DB: 'true',
+        })).rejects.toThrow('KC_GATEKEEPER_READ_ONLY cannot be combined with KC_GATEKEEPER_RESET_DB');
     });
 
     it('falls back for invalid settings', async () => {

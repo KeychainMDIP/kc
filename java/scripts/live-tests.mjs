@@ -85,7 +85,7 @@ try {
             const response = await fetch(`${env.KC_GATEKEEPER_URL}/api/v1/ready`, { signal: AbortSignal.timeout(1000) });
             // Do not mistake another listener for this child after releasing the reserved port.
             const listening = (await readFile(path.join(tempDir, 'gatekeeper.log'), 'utf8'))
-                .includes(`Server is running on port ${port}`);
+                .includes(`Gatekeeper is ready on port ${port}`);
             if (listening && response.ok && await response.json() === true) break;
         } catch { /* Retry while this isolated service starts. */ }
         if (Date.now() >= readyDeadline) throw new Error('Test Gatekeeper readiness timed out');

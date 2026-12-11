@@ -241,15 +241,6 @@ public class GatekeeperClient implements GatekeeperInterface, AutoCloseable {
     }
 
     @Override
-    public boolean resetDb() {
-        HttpUrl url = baseUrl.newBuilder()
-            .addPathSegment("db")
-            .addPathSegment("reset")
-            .build();
-        return getJson(url, Boolean.class);
-    }
-
-    @Override
     public VerifyDbResult verifyDb(VerifyDbOptions options) {
         HttpUrl url = baseUrl.newBuilder()
             .addPathSegment("db")

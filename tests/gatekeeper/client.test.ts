@@ -12,7 +12,6 @@ const Endpoints = {
     did: '/api/v1/did',
     didGenerate: '/api/v1/did/generate',
     db: {
-        reset: '/api/v1/db/reset',
         verify: '/api/v1/db/verify',
     },
     dids: {
@@ -278,29 +277,6 @@ describe('getVersion', () => {
     });
 });
 
-describe('resetDb', () => {
-    it('should return reset status', async () => {
-        nock(GatekeeperURL)
-            .get(Endpoints.db.reset)
-            .reply(200, 'true');
-
-        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
-        const ok = await gatekeeper.resetDb();
-
-        expect(ok).toBe(true);
-    });
-
-    it('should throw exception on resetDb server error', async () => {
-        nock(GatekeeperURL)
-            .get(Endpoints.db.reset)
-            .reply(500, ServerError);
-
-        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
-
-        await expect(gatekeeper.resetDb()).rejects.toHaveProperty('message', ServerError.message);
-    });
-});
-
 describe('verifyDb', () => {
     it('should return verify status', async () => {
         nock(GatekeeperURL)
@@ -339,12 +315,21 @@ describe('getStatus', () => {
     it('should return server status', async () => {
         nock(GatekeeperURL)
             .get(Endpoints.status)
-            .reply(200, { uptimeSeconds: 1234 });
+            .reply(200, { uptimeSeconds: 1234, role: 'reader' });
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
         const status = await gatekeeper.getStatus();
 
         expect(status.uptimeSeconds).toBe(1234);
+        expect(status.role).toBe('reader');
+    });
+
+    it('accepts status from an older server without a role', async () => {
+        nock(GatekeeperURL).get(Endpoints.status).reply(200, { uptimeSeconds: 1234 });
+
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+
+        await expect(gatekeeper.getStatus()).resolves.toMatchObject({ uptimeSeconds: 1234 });
     });
 
     it('should throw exception on getStatus server error', async () => {

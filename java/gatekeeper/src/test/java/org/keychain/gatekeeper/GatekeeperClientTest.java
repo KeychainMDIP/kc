@@ -40,7 +40,7 @@ class GatekeeperClientTest {
     void readsLightweightOperationalStatus() throws Exception {
         server.enqueue(new MockResponse().setBody(
             "{\"uptimeSeconds\":20,\"eventsQueue\":{\"staged\":1,\"pending\":2,\"processing\":3,\"total\":6,\"active\":true},"
-            + "\"memoryUsage\":{\"rss\":100,\"heapTotal\":90,\"heapUsed\":80,\"external\":10,\"arrayBuffers\":5}}"
+            + "\"memoryUsage\":{\"rss\":100,\"heapTotal\":90,\"heapUsed\":80,\"external\":10,\"arrayBuffers\":5},\"role\":\"reader\"}"
         ).setResponseCode(200));
         var result = client.getStatus();
         assertEquals(20, result.uptimeSeconds);
@@ -48,6 +48,7 @@ class GatekeeperClientTest {
         assertEquals(3, result.eventsQueue.processing);
         assertTrue(result.eventsQueue.active);
         assertEquals(100, result.memoryUsage.rss);
+        assertEquals("reader", result.role);
         assertEquals("/api/v1/status", server.takeRequest().getPath());
     }
 
@@ -567,6 +568,7 @@ class GatekeeperClientTest {
         assertEquals(1, status.eventsQueue.processing);
         assertTrue(status.eventsQueue.active);
         assertEquals(4294967296L, status.memoryUsage.rss);
+        assertNull(status.role);
         assertEquals("/api/v1/status", takeRequest().getPath());
     }
 

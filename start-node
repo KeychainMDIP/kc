@@ -5,11 +5,22 @@ PROFILE_ARGS=()
 SERVICES=()
 RESET_DB=false
 RESET_DB_COUNT=0
+RESET_GATEKEEPER_DB=false
+RESET_GATEKEEPER_DB_COUNT=0
+
+is_explicit_true() {
+    local normalized
+    normalized="$(printf '%s' "${1:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+    [ "$normalized" = "true" ]
+}
 
 for ARG in "$@"; do
     if [ "$ARG" = "--reset-db" ]; then
         RESET_DB=true
         RESET_DB_COUNT=$((RESET_DB_COUNT + 1))
+    elif [ "$ARG" = "--reset-gatekeeper-db" ]; then
+        RESET_GATEKEEPER_DB=true
+        RESET_GATEKEEPER_DB_COUNT=$((RESET_GATEKEEPER_DB_COUNT + 1))
     else
         SERVICES+=("$ARG")
     fi
@@ -20,9 +31,21 @@ if [ "$RESET_DB_COUNT" -gt 1 ]; then
     exit 2
 fi
 
+if [ "$RESET_GATEKEEPER_DB_COUNT" -gt 1 ]; then
+    echo "Error: --reset-gatekeeper-db may be specified only once" >&2
+    exit 2
+fi
+
 if [ "$RESET_DB" = true ] && [ ${#SERVICES[@]} -gt 0 ]; then
     if ! printf '%s\n' "${SERVICES[@]}" | grep -qx "search-server"; then
         echo "Error: --reset-db requires search-server in the service list" >&2
+        exit 2
+    fi
+fi
+
+if [ "$RESET_GATEKEEPER_DB" = true ]; then
+    if [ ${#SERVICES[@]} -eq 0 ] || ! printf '%s\n' "${SERVICES[@]}" | grep -qx "gatekeeper"; then
+        echo "Error: --reset-gatekeeper-db requires gatekeeper in the service list" >&2
         exit 2
     fi
 fi
@@ -32,6 +55,18 @@ if [ -f .env ]; then
     # shellcheck disable=SC1091
     . ./.env
     set +a
+fi
+
+GATEKEEPER_SELECTED=false
+if [ ${#SERVICES[@]} -eq 0 ] || printf '%s\n' "${SERVICES[@]}" | grep -qx "gatekeeper"; then
+    GATEKEEPER_SELECTED=true
+fi
+
+if [ "$GATEKEEPER_SELECTED" = true ] && is_explicit_true "${KC_GATEKEEPER_READ_ONLY:-}"; then
+    if [ "$RESET_GATEKEEPER_DB" = true ] || is_explicit_true "${KC_GATEKEEPER_RESET_DB:-}"; then
+        echo "Error: read-only Gatekeeper cannot reset the database" >&2
+        exit 2
+    fi
 fi
 
 KC_IPFS_ENABLE_LC="$(printf '%s' "${KC_IPFS_ENABLE:-}" | tr '[:upper:]' '[:lower:]')"
@@ -49,8 +84,12 @@ fi
 docker compose --profile ipfs down
 docker compose down
 docker compose "${PROFILE_ARGS[@]}" build "${SERVICES[@]}"
-if [ "$RESET_DB" = true ]; then
+if [ "$RESET_DB" = true ] && [ "$RESET_GATEKEEPER_DB" = true ]; then
+    KC_SEARCH_SERVER_RESET_DB=true KC_GATEKEEPER_RESET_DB=true docker compose "${PROFILE_ARGS[@]}" up "${SERVICES[@]}"
+elif [ "$RESET_DB" = true ]; then
     KC_SEARCH_SERVER_RESET_DB=true docker compose "${PROFILE_ARGS[@]}" up "${SERVICES[@]}"
+elif [ "$RESET_GATEKEEPER_DB" = true ]; then
+    KC_GATEKEEPER_RESET_DB=true docker compose "${PROFILE_ARGS[@]}" up "${SERVICES[@]}"
 else
     docker compose "${PROFILE_ARGS[@]}" up "${SERVICES[@]}"
 fi

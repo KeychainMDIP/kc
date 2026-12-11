@@ -123,7 +123,7 @@ describe('expiration and historical synchronization', () => {
     it('keeps collected histories known across mediator restart until the Gatekeeper epoch changes', async () => {
         const cipher = new CipherNode();
         const db = new DbJsonMemory('expiration-sync');
-        const gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
+        let gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
         const store = new InMemoryOperationSyncStore();
         const key = cipher.generateRandomJwk();
         const signed = '2026-01-01T00:00:00.000Z';
@@ -134,8 +134,8 @@ describe('expiration and historical synchronization', () => {
                 signature: { signed, signer, hash, value: cipher.signHash(hash, key.privateJwk) },
             };
         };
-        const importBatch = jest.fn(gatekeeper.importBatch.bind(gatekeeper));
-        const processEvents = jest.fn(gatekeeper.processEvents.bind(gatekeeper));
+        const importBatch = jest.fn<Gatekeeper['importBatch']>((...args) => gatekeeper.importBatch(...args));
+        const processEvents = jest.fn<Gatekeeper['processEvents']>((...args) => gatekeeper.processEvents(...args));
         const exportIndex = async (request: IndexExportRequest) => request.mode === 'snapshot'
             ? db.exportIndexSnapshot(request)
             : db.exportIndexChanges(request);
@@ -215,7 +215,9 @@ describe('expiration and historical synchronization', () => {
             await expect(gatekeeper.exportDID(agentDid)).resolves.toEqual([]);
             await expect(gatekeeper.exportDID(assetDid)).resolves.toEqual([]);
 
-            await gatekeeper.resetDb();
+            await db.resetDb();
+            await db.initializeLifecycleIndex();
+            gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
             await expect(pipeline.refreshIndex('reset')).resolves.toMatchObject({
                 countAfter: 0, resetReason: 'gatekeeper_index_epoch_changed',
             });

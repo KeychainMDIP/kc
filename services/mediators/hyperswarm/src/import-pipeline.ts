@@ -196,6 +196,10 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
                 maxResponseBytes: 64 * 1024,
                 signal: recoverySignal,
             });
+            if (status.role === 'reader') {
+                lastProcessingQueue = undefined;
+                return false;
+            }
             const state = status?.eventsQueue;
             lastProcessingQueue = state && typeof state.active === 'boolean'
                 && [state.staged, state.pending, state.processing, state.total].every(count => Number.isSafeInteger(count) && count >= 0)
@@ -1097,6 +1101,10 @@ export function createImportPipeline(options: ImportPipelineOptions): ImportPipe
             const code = (error as { code?: string; error?: string } | null)?.code
                 ?? (error as { error?: string } | null)?.error;
             if (code === 'gatekeeper_processing_unavailable') {
+                result.dependencyUnavailable = true;
+                return result;
+            }
+            if (code === 'gatekeeper_read_only' || code === 'database_unavailable') {
                 result.dependencyUnavailable = true;
                 return result;
             }

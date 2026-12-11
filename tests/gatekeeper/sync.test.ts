@@ -17,13 +17,26 @@ const mockConsole = {
 const cipher = new CipherNode();
 const db = new DbJsonMemory('test');
 const ipfs = new HeliaClient();
-const gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
-const helper = new TestHelper(gatekeeper, cipher);
+let gatekeeper: Gatekeeper;
+let helper: TestHelper;
 
 function setOperationHash(operation: Operation): void {
     const operationCopy = copyJSON(operation);
     delete operationCopy.signature;
     operation.signature!.hash = cipher.hashJSON(operationCopy);
+}
+
+async function resetDatabase(): Promise<void> {
+    await db.resetDb();
+    await db.initializeLifecycleIndex();
+    gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
+    helper = new TestHelper(gatekeeper, cipher);
+}
+
+async function resetMemory(database: DbJsonMemory): Promise<Gatekeeper> {
+    await database.resetDb();
+    await database.initializeLifecycleIndex();
+    return new Gatekeeper({ db: database, ipfs, console: mockConsole });
 }
 
 beforeAll(async () => {
@@ -35,7 +48,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    await gatekeeper.resetDb();  // Reset database for each test to ensure isolation
+    await resetDatabase();
 });
 
 describe('exportDID', () => {
@@ -192,15 +205,6 @@ describe('historical operation CID cache', () => {
             expect(gatekeeper.historicalOperationCids.size).toBe(1);
             // @ts-expect-error Retained strings stay within the byte bound.
             expect(gatekeeper.historicalOperationCidBytes).toBeLessThanOrEqual(firstBytes);
-            await gatekeeper.resetDb();
-            // @ts-expect-error An operation larger than the cache remains importable, but is not cached.
-            gatekeeper.maxHistoryCidCacheBytes = 1;
-            const third = await storedAgent();
-            await expect(gatekeeper.importEvent(copyJSON(third.event))).resolves.toBe('merged');
-            // @ts-expect-error Oversized entries are not retained.
-            expect(gatekeeper.historicalOperationCids.size).toBe(0);
-            // @ts-expect-error Successful reset also clears byte accounting.
-            expect(gatekeeper.historicalOperationCidBytes).toBe(0);
         }
         finally {
             // @ts-expect-error Restore the production bound.
@@ -781,7 +785,7 @@ describe('importBatch', () => {
         }
     });
 
-    it('should queue an already-seen event again after resetDb', async () => {
+    it('should queue an already-seen event again after a reset-enabled restart', async () => {
         const keypair = cipher.generateRandomJwk();
         const agentOp = await helper.createAgentOp(keypair);
         const did = await gatekeeper.createDID(agentOp);
@@ -789,113 +793,14 @@ describe('importBatch', () => {
 
         await gatekeeper.importBatch(ops);
         await gatekeeper.processEvents();
-        await gatekeeper.resetDb();
+        await db.resetDb();
+        await db.initializeLifecycleIndex();
+        const restarted = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
 
-        const response = await gatekeeper.importBatch(ops);
+        const response = await restarted.importBatch(ops);
 
         expect(response.queued).toBe(1);
         expect(response.processed).toBe(0);
-    });
-
-    it('should drain processing before reset and admit the same event after reset', async () => {
-        const localDb = new DbJsonMemory('reset-processing');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
-        const operation = await helper.createAgentOp(cipher.generateRandomJwk());
-        const event = { registry: 'hyperswarm', time: operation.created!, operation };
-        await gk.importBatch([event]);
-
-        let writing!: () => void;
-        let resume!: () => void;
-        const started = new Promise<void>(resolve => { writing = resolve; });
-        const released = new Promise<void>(resolve => { resume = resolve; });
-        const originalAddEvent = localDb.addEvent.bind(localDb);
-        const addEvent = jest.spyOn(localDb, 'addEvent').mockImplementationOnce(async (did, queued) => {
-            writing();
-            await released;
-            return originalAddEvent(did, queued);
-        });
-        const resetDb = jest.spyOn(localDb, 'resetDb');
-
-        try {
-            const processing = gk.processEvents();
-            await started;
-            const reset = gk.resetDb();
-            let admitted = false;
-            const admission = gk.importBatch([event]).then(result => {
-                admitted = true;
-                return result;
-            });
-            await Promise.resolve();
-            expect(resetDb).not.toHaveBeenCalled();
-            expect(admitted).toBe(false);
-
-            resume();
-            await expect(processing).resolves.toMatchObject({ added: 1 });
-            await expect(reset).resolves.toBe(true);
-            await expect(admission).resolves.toMatchObject({ queued: 1, processed: 0 });
-            await expect(localDb.getAllKeys()).resolves.toHaveLength(0);
-            await expect(gk.processEvents()).resolves.toMatchObject({ added: 1, pending: 0 });
-            await expect(localDb.getAllKeys()).resolves.toHaveLength(1);
-        }
-        finally {
-            resume();
-            addEvent.mockRestore();
-            resetDb.mockRestore();
-        }
-    });
-
-    it('should wait for an in-flight admission before clearing the queues', async () => {
-        const localDb = new DbJsonMemory('reset-admission');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
-        const operation = await helper.createAgentOp(cipher.generateRandomJwk());
-        const event = { registry: 'hyperswarm', time: operation.created!, operation };
-        let verifying!: () => void;
-        let resume!: () => void;
-        const started = new Promise<void>(resolve => { verifying = resolve; });
-        const released = new Promise<void>(resolve => { resume = resolve; });
-        const originalVerify = gk.verifyEvent.bind(gk);
-        const verifyEvent = jest.spyOn(gk, 'verifyEvent').mockImplementationOnce(async queued => {
-            verifying();
-            await released;
-            return originalVerify(queued);
-        });
-        const resetDb = jest.spyOn(localDb, 'resetDb');
-
-        try {
-            const admission = gk.importBatch([event]);
-            await started;
-            const reset = gk.resetDb();
-            await Promise.resolve();
-            expect(resetDb).not.toHaveBeenCalled();
-            resume();
-            await expect(admission).resolves.toMatchObject({ queued: 1 });
-            await expect(reset).resolves.toBe(true);
-            await expect(gk.processEvents()).resolves.toMatchObject({ added: 0, pending: 0 });
-            await expect(gk.importBatch([event])).resolves.toMatchObject({ queued: 1, processed: 0 });
-        }
-        finally {
-            resume();
-            verifyEvent.mockRestore();
-            resetDb.mockRestore();
-        }
-    });
-
-    it('should preserve queued work and release the boundary after a failed reset', async () => {
-        const localDb = new DbJsonMemory('failed-reset');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
-        const operation = await helper.createAgentOp(cipher.generateRandomJwk());
-        const event = { registry: 'hyperswarm', time: operation.created!, operation };
-        await gk.importBatch([event]);
-        const resetDb = jest.spyOn(localDb, 'resetDb').mockRejectedValueOnce(new Error('reset failed'));
-
-        try {
-            await expect(gk.resetDb()).rejects.toThrow('reset failed');
-            await expect(gk.importBatch([event])).resolves.toMatchObject({ processed: 1 });
-            await expect(gk.processEvents()).resolves.toMatchObject({ added: 1, pending: 0 });
-        }
-        finally {
-            resetDb.mockRestore();
-        }
     });
 
     it('should throw an exception on undefined', async () => {
@@ -1482,7 +1387,7 @@ describe('processEvents', () => {
         const events = await gatekeeper.exportDID(did);
         const alias = `did:mdip:${did.split(':').pop()}`;
         events.forEach(event => (event.did = alias));
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         await expect(gatekeeper.importBatch(events)).resolves.toMatchObject({
             queued: 2,
@@ -1623,7 +1528,7 @@ describe('processEvents', () => {
         await gatekeeper.createDID(assetOp);
         const batch = await gatekeeper.exportBatch();
 
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         for (const event of batch) {
             delete event.did;
@@ -1862,7 +1767,7 @@ describe('processEvents', () => {
         ops[0].opid = await gatekeeper.generateCID(ops[0].operation);
         ops[1].opid = await gatekeeper.generateCID(ops[1].operation);
 
-        await gatekeeper.resetDb();
+        await resetDatabase();
         await gatekeeper.importBatch(ops);
         await gatekeeper.processEvents();
 
@@ -1919,7 +1824,7 @@ describe('processEvents', () => {
         events[0].opid = await gatekeeper.generateCID(events[0].operation);
         const updateOpid = await gatekeeper.generateCID(events[1].operation);
         events[1].opid = 'attacker-version';
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         await expect(gatekeeper.importBatch(events)).resolves.toMatchObject({
             queued: 1, rejected: 1, rejectedIndices: [1],
@@ -1986,7 +1891,7 @@ describe('processEvents', () => {
         await gatekeeper.updateDID(updateOp);
         const ops = await gatekeeper.exportDID(did);
 
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         await gatekeeper.importBatch(ops);
         const response = await gatekeeper.processEvents();
@@ -2011,7 +1916,7 @@ describe('processEvents', () => {
         }
 
         const events = await gatekeeper.exportDID(did);
-        await gatekeeper.resetDb();
+        await resetDatabase();
         const { queued, rejected } = await gatekeeper.importBatch(events);
 
         expect(queued).toBe(N + 1);
@@ -2029,7 +1934,7 @@ describe('processEvents', () => {
         const did = await gatekeeper.createDID(agentOp);
         const ops = await gatekeeper.exportDID(did);
 
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         await gatekeeper.importBatch(ops);
         await gatekeeper.processEvents();
@@ -2054,7 +1959,7 @@ describe('processEvents', () => {
 
         const dids = await gatekeeper.exportDIDs();
         const ops = dids.flat();
-        await gatekeeper.resetDb();
+        await resetDatabase();
         // Reverse the ops so that the updates come before the create ops
         await gatekeeper.importBatch(ops.reverse());
 
@@ -2078,7 +1983,7 @@ describe('processEvents', () => {
 
         const dids = await gatekeeper.exportDIDs();
         const ops = dids.flat();
-        await gatekeeper.resetDb();
+        await resetDatabase();
         await gatekeeper.importBatch(ops);
 
         const response = await gatekeeper.processEvents();
@@ -2099,7 +2004,7 @@ describe('processEvents', () => {
 
         const events = await gatekeeper.exportDID(did);
         expect(events[2].operation.previd).toBe(await gatekeeper.generateCID(events[1].operation));
-        await gatekeeper.resetDb();
+        await resetDatabase();
         await gatekeeper.importBatch([events[0], events[2]]);
 
         const waiting = await gatekeeper.processEvents();
@@ -2274,7 +2179,7 @@ describe('processEvents', () => {
 
         const dids = await gatekeeper.exportDIDs();
         const events = dids.flat();
-        await gatekeeper.resetDb();
+        await resetDatabase();
         await gatekeeper.importBatch(events);
 
         const response1 = await gatekeeper.processEvents();
@@ -2306,7 +2211,7 @@ describe('processEvents', () => {
         const assetCreate = await helper.createAssetOp(controllerDid, controllerKeys, { registry: 'TFTC' });
         await gatekeeper.createDID(assetCreate);
 
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         await gatekeeper.importBatch([{
             registry: 'hyperswarm',
@@ -2357,7 +2262,7 @@ describe('processEvents', () => {
 
         const dids = await gatekeeper.exportDIDs();
         const ops = dids.flat();
-        await gatekeeper.resetDb();
+        await resetDatabase();
 
         const sigVal1 = ops[1].operation.signature!.value;
         const sigVal3 = ops[3].operation.signature!.value;
@@ -2502,7 +2407,7 @@ describe('processEvents', () => {
 
     it('should not free transient capacity before a deferred page commits', async () => {
         const localDb = new DbJsonMemory('deferred-page-rollback');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const keys = cipher.generateRandomJwk();
         const did = await gk.createDID(await localHelper.createAgentOp(keys));
@@ -2510,7 +2415,7 @@ describe('processEvents', () => {
         doc.didDocumentData = { updated: true };
         await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
         const history = await gk.exportDID(did);
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
 
         const creates = await Promise.all([
             helper.createAgentOp(cipher.generateRandomJwk()),
@@ -2776,7 +2681,7 @@ describe('processEvents', () => {
 
     it('should reuse pending capacity freed during the same page', async () => {
         const localDb = new DbJsonMemory('reuse-pending-capacity');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const histories = [];
 
@@ -2788,7 +2693,7 @@ describe('processEvents', () => {
             await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
             histories.push(await gk.exportDID(did));
         }
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
         // @ts-expect-error Testing bounded private state with small fixtures
         gk.maxPendingEventCount = 1;
 
@@ -2811,7 +2716,7 @@ describe('processEvents', () => {
 
     it('should give retained work a turn while staged work remains', async () => {
         const localDb = new DbJsonMemory('pending-fairness');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const keys = cipher.generateRandomJwk();
         const did = await gk.createDID(await localHelper.createAgentOp(keys));
@@ -2824,7 +2729,7 @@ describe('processEvents', () => {
             time: update.signature!.signed,
             operation: update,
         });
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
         // @ts-expect-error Testing bounded private state with small fixtures
         gk.maxEventPageCount = 1;
 
@@ -2846,7 +2751,7 @@ describe('processEvents', () => {
 
     it('should not retry a new deferred event after unrelated progress', async () => {
         const localDb = new DbJsonMemory('deferred-after-progress');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const keys = cipher.generateRandomJwk();
         const did = await gk.createDID(await localHelper.createAgentOp(keys));
@@ -2854,7 +2759,7 @@ describe('processEvents', () => {
         doc.didDocumentData = { updated: true };
         await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
         const history = await gk.exportDID(did);
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
 
         const accepted = await localHelper.createAgentOp(cipher.generateRandomJwk());
         // @ts-expect-error Testing bounded private state with small fixtures
@@ -2879,7 +2784,7 @@ describe('processEvents', () => {
 
     it('should skip unchanged pending dependencies and wake them through a DID-prefix alias', async () => {
         const localDb = new DbJsonMemory('pending-dependency-retry');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const keys = cipher.generateRandomJwk();
         const did = await gk.createDID(await localHelper.createAgentOp(keys));
@@ -2887,7 +2792,7 @@ describe('processEvents', () => {
         doc.didDocumentData = { updated: true };
         await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
         const history = await gk.exportDID(did);
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
         await gk.importBatch([history[1]]);
         await expect(gk.processEvents()).resolves.toMatchObject({ pending: 1, hasMore: false });
         const importEvent = jest.spyOn(gk, 'importEvent');
@@ -2989,7 +2894,7 @@ describe('processEvents', () => {
 
     it('should wake retained dependencies after a partially persisted page rolls back', async () => {
         const localDb = new DbJsonMemory('pending-partial-persistence');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const keys = cipher.generateRandomJwk();
         const did = await gk.createDID(await localHelper.createAgentOp(keys));
@@ -2997,7 +2902,7 @@ describe('processEvents', () => {
         doc.didDocumentData = { updated: true };
         await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
         const history = await gk.exportDID(did);
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
         await gk.importBatch([history[1]]);
         await expect(gk.processEvents()).resolves.toMatchObject({ pending: 1, hasMore: false });
         await gk.importBatch([history[0]]);
@@ -3053,9 +2958,6 @@ describe('processEvents', () => {
             await gk.createDID(await localHelper.createAgentOp(cipher.generateRandomJwk()));
             await expect(gk.processEvents()).resolves.toMatchObject({ pending: 1, hasMore: false });
             expect(importEvent).toHaveBeenCalledTimes(1);
-            await gk.resetDb();
-            // @ts-expect-error Reset must release conservative watches as well.
-            expect(gk.pendingDependents.size).toBe(0);
         }
         finally {
             importEvent.mockRestore();
@@ -3064,7 +2966,7 @@ describe('processEvents', () => {
 
     it('should retain old pending events and report new overflow as retryable capacity', async () => {
         const localDb = new DbJsonMemory('pending-capacity');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const histories = [];
 
@@ -3076,7 +2978,7 @@ describe('processEvents', () => {
             await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
             histories.push(await gk.exportDID(did));
         }
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
         // @ts-expect-error Testing bounded private state with small fixtures
         gk.maxPendingEventCount = 1;
 
@@ -3114,7 +3016,7 @@ describe('processEvents', () => {
 
     it('should remove capacity-deferred events from the current pending pass', async () => {
         const localDb = new DbJsonMemory('pending-pass-capacity');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const histories = [];
 
@@ -3126,7 +3028,7 @@ describe('processEvents', () => {
             await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
             histories.push(await gk.exportDID(did));
         }
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
 
         const accepted = await localHelper.createAgentOp(cipher.generateRandomJwk());
         const acceptedEvent = {
@@ -3154,7 +3056,7 @@ describe('processEvents', () => {
 
     it('should reject a deferred staged event whose verified hash is lost', async () => {
         const localDb = new DbJsonMemory('invalid-deferred-event');
-        const gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
+        let gk = new Gatekeeper({ db: localDb, ipfs, console: mockConsole });
         const localHelper = new TestHelper(gk, cipher);
         const keys = cipher.generateRandomJwk();
         const did = await gk.createDID(await localHelper.createAgentOp(keys));
@@ -3162,7 +3064,7 @@ describe('processEvents', () => {
         doc.didDocumentData = { updated: true };
         await gk.updateDID(await localHelper.createUpdateOp(keys, did, doc));
         const history = await gk.exportDID(did);
-        await gk.resetDb();
+        gk = await resetMemory(localDb);
 
         await expect(gk.importBatch([history[1]])).resolves.toMatchObject({ queued: 1 });
         const getVerifiedOperationHash = jest.spyOn(

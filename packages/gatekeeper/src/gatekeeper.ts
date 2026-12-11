@@ -135,8 +135,6 @@ export default class Gatekeeper implements GatekeeperInterface {
     private didLocks = new Map<string, Promise<void>>();
     private controllerGraphLock: Promise<void> = Promise.resolve();
     private verifyDbInFlight?: Promise<VerifyDbResult>;
-    private eventQueueBarrier: Promise<void> = Promise.resolve();
-    private eventQueueWork = new Set<Promise<unknown>>();
     private pendingRetryStates = new Map<string, PendingEventRetry>();
     private pendingDependents = new Map<string, Set<string>>();
     private deferredDependencies = new WeakMap<GatekeeperEvent, string[]>();
@@ -188,21 +186,6 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
     }
 
-    private clearEventQueues(): void {
-        this.stagedEvents = [];
-        this.pendingEvents = [];
-        this.eventStates.clear();
-        this.transientEventCount = 0;
-        this.transientEventBytes = 0;
-        this.pendingEventCount = 0;
-        this.pendingEventBytes = 0;
-        this.pendingPassRemaining = 0;
-        this.pendingPassProgress = false;
-        this.preferStagedEvents = true;
-        this.pendingRetryStates.clear();
-        this.pendingDependents.clear();
-    }
-
     private clearPendingRetry(key: string): void {
         const retry = this.pendingRetryStates.get(key);
         if (retry) {
@@ -240,14 +223,6 @@ export default class Gatekeeper implements GatekeeperInterface {
                 : Array.from(dependencies));
         }
         return error;
-    }
-
-    private withEventQueueWork<T>(fn: () => Promise<T>): Promise<T> {
-        const work = this.eventQueueBarrier.then(fn).finally(() => {
-            this.eventQueueWork.delete(work);
-        });
-        this.eventQueueWork.add(work);
-        return work;
     }
 
     private async assertIndexEpoch(expectedIndexEpoch?: string): Promise<void> {
@@ -821,22 +796,6 @@ export default class Gatekeeper implements GatekeeperInterface {
 
     async listRegistries(): Promise<string[]> {
         return this.supportedRegistries;
-    }
-
-    // For testing purposes
-    async resetDb(): Promise<boolean> {
-        // Finish admitted work before reset and hold new requests behind it.
-        const reset = Promise.allSettled([this.eventQueueBarrier, ...this.eventQueueWork])
-            .then(() => this.withControllerGraphLock(async () => {
-                await this.db.resetDb();
-                this.historicalOperationCids.clear();
-                this.historicalOperationCidBytes = 0;
-                await this.db.initializeLifecycleIndex();
-                this.clearEventQueues();
-                return true;
-            }));
-        this.eventQueueBarrier = reset.then(() => {}, () => {});
-        return reset;
     }
 
     async generateCID(operation: unknown): Promise<string> {
@@ -1592,10 +1551,8 @@ export default class Gatekeeper implements GatekeeperInterface {
     }
 
     async processEvents(expectedIndexEpoch?: string): Promise<ProcessEventsResult> {
-        return this.withEventQueueWork(async () => {
-            await this.assertIndexEpoch(expectedIndexEpoch);
-            return this.processQueuedEvents();
-        });
+        await this.assertIndexEpoch(expectedIndexEpoch);
+        return this.processQueuedEvents();
     }
 
     private async processQueuedEvents(): Promise<ProcessEventsResult> {
@@ -2002,10 +1959,8 @@ export default class Gatekeeper implements GatekeeperInterface {
     }
 
     async importBatch(batch: GatekeeperEvent[], expectedIndexEpoch?: string): Promise<ImportBatchResult> {
-        return this.withEventQueueWork(async () => {
-            await this.assertIndexEpoch(expectedIndexEpoch);
-            return this.admitBatch(batch);
-        });
+        await this.assertIndexEpoch(expectedIndexEpoch);
+        return this.admitBatch(batch);
     }
 
     private async admitBatch(batch: GatekeeperEvent[]): Promise<ImportBatchResult> {
@@ -2175,10 +2130,8 @@ export default class Gatekeeper implements GatekeeperInterface {
     }
 
     async clearQueue(registry: string, events: Operation[] | string[], expectedIndexEpoch?: string): Promise<boolean> {
-        return this.withEventQueueWork(async () => {
-            await this.assertIndexEpoch(expectedIndexEpoch);
-            return this.clearRegistryQueue(registry, events);
-        });
+        await this.assertIndexEpoch(expectedIndexEpoch);
+        return this.clearRegistryQueue(registry, events);
     }
 
     private async clearRegistryQueue(registry: string, events: Operation[] | string[]): Promise<boolean> {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Pool, PoolClient } from 'pg';
 import { randomUUID } from 'crypto';
 import { InvalidDIDError } from '@mdip/common/errors';
@@ -35,6 +36,25 @@ const DEFAULT_POSTGRES_KEEP_ALIVE_INITIAL_DELAY_MS = 10_000;
 const DEFAULT_POSTGRES_IDLE_TIMEOUT_MS = 30_000;
 const DEFAULT_POSTGRES_MAX_LIFETIME_SECONDS = 300;
 const POSTGRES_HEALTH_QUERY_TIMEOUT_MS = 1_000;
+const GATEKEEPER_COORDINATION_VERSION = 1;
+const GATEKEEPER_COORDINATION_KEY = 'coordination';
+const GATEKEEPER_LOCK_NAMESPACE = 'gatekeeper';
+const GATEKEEPER_SCHEMA_LOCK = 'schema';
+const GATEKEEPER_COORDINATION_TIMEOUT_MS = 10_000;
+
+export class GatekeeperDatabaseUnavailableError extends Error {
+    constructor(message = 'Gatekeeper database is busy. Try again') {
+        super(message);
+        this.name = 'GatekeeperDatabaseUnavailableError';
+    }
+}
+
+export class GatekeeperReadOnlyError extends GatekeeperDatabaseUnavailableError {
+    constructor() {
+        super('Gatekeeper write ownership moved to another instance');
+        this.name = 'GatekeeperReadOnlyError';
+    }
+}
 
 function readIntegerEnv(name: string, fallback: number, allowZero = false): number {
     const configured = process.env[name];
@@ -94,8 +114,16 @@ const POSTGRES_NOT_STARTED_ERROR = 'Postgres DB not started. Call start() first.
 export default class DbPostgres implements GatekeeperDb {
     private readonly dbName: string;
     private readonly url: string;
+    private readonly readOnly: boolean;
     private pool: Pool | null;
     private mutationLock: Promise<void> = Promise.resolve();
+    private readonly owner = randomUUID();
+    private readonly context = new AsyncLocalStorage<{
+        client: PoolClient;
+        mode: 'read' | 'write';
+        active: boolean;
+        destroy: boolean;
+    }>();
 
     // A statement snapshot can predate a waiting upsert, so serialize this namespace's writer.
     private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -104,9 +132,10 @@ export default class DbPostgres implements GatekeeperDb {
         return result;
     }
 
-    constructor(dbName: string) {
+    constructor(dbName: string, readOnly = false) {
         this.dbName = dbName;
         this.url = process.env.KC_POSTGRES_URL || 'postgresql://mdip:mdip@localhost:5432/mdip';
+        this.readOnly = readOnly;
         this.pool = null;
     }
 
@@ -117,9 +146,15 @@ export default class DbPostgres implements GatekeeperDb {
         return this.pool;
     }
 
+    private getExecutor(): Pool | PoolClient {
+        return this.context.getStore()?.client ?? this.getPool();
+    }
+
     private async withTx<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-        const pool = this.getPool();
-        const client = await pool.connect();
+        const context = this.context.getStore();
+        const pinned = context?.client;
+        const client = pinned ?? await this.getPool().connect();
+        let destroy = false;
 
         try {
             await client.query('BEGIN');
@@ -130,12 +165,151 @@ export default class DbPostgres implements GatekeeperDb {
             try {
                 await client.query('ROLLBACK');
             } catch {
-                // Ignore rollback errors and rethrow original error.
+                destroy = true;
+                if (context) context.destroy = true;
             }
             throw error;
         } finally {
-            client.release();
+            if (!pinned) client.release(destroy);
         }
+    }
+
+    async withRead<T>(work: () => Promise<T>): Promise<T> {
+        return this.access('read', work);
+    }
+
+    async withWrite<T>(work: () => Promise<T>): Promise<T> {
+        if (this.readOnly) {
+            throw new GatekeeperReadOnlyError();
+        }
+        return this.access('write', work);
+    }
+
+    async getRole(): Promise<'writer' | 'reader'> {
+        return this.withRead(async () => {
+            const coordination = await this.readCoordination(this.getExecutor());
+            return !this.readOnly && coordination.owner === this.owner ? 'writer' : 'reader';
+        });
+    }
+
+    private writerLock(): string {
+        return `${this.dbName}:writer`;
+    }
+
+    private async access<T>(mode: 'read' | 'write', work: () => Promise<T>): Promise<T> {
+        const existing = this.context.getStore();
+        if (existing) {
+            if (!existing.active) throw new GatekeeperDatabaseUnavailableError('Gatekeeper database guard has ended');
+            if (mode === 'write' && existing.mode !== 'write') {
+                throw new Error('Cannot write inside a Gatekeeper read guard');
+            }
+            return work();
+        }
+
+        const client = await this.getPool().connect();
+        let transaction = false;
+        let writerLocked = false;
+        let schemaLocked = false;
+        let destroy = false;
+        const context = { client, mode, active: true, destroy: false };
+        try {
+            if (mode === 'write') {
+                await this.acquireSessionLock(client, this.writerLock(), true);
+                writerLocked = true;
+            }
+            await this.acquireSessionLock(client, GATEKEEPER_SCHEMA_LOCK, true);
+            schemaLocked = true;
+            if (mode === 'read') {
+                await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+                transaction = true;
+            }
+            const coordination = await this.readCoordination(client);
+            if (mode === 'write' && coordination.owner !== this.owner) throw new GatekeeperReadOnlyError();
+            const result = await this.context.run(context, work);
+            if (transaction) {
+                await client.query('COMMIT');
+                transaction = false;
+            }
+            return result;
+        }
+        finally {
+            context.active = false;
+            if (transaction) {
+                try { await client.query('ROLLBACK'); } catch { destroy = true; }
+            }
+            try {
+                if (schemaLocked) await this.unlock(client, GATEKEEPER_SCHEMA_LOCK, true);
+                if (writerLocked) await this.unlock(client, this.writerLock(), true);
+            }
+            catch {
+                destroy = true;
+            }
+            client.release(destroy || context.destroy);
+        }
+    }
+
+    private async acquireSessionLock(client: PoolClient, key: string, shared: boolean): Promise<void> {
+        try {
+            await client.query(`SET lock_timeout = '${GATEKEEPER_COORDINATION_TIMEOUT_MS}ms'`);
+            await client.query(
+                `SELECT pg_advisory_lock${shared ? '_shared' : ''}(hashtext($1), hashtext($2))`,
+                [GATEKEEPER_LOCK_NAMESPACE, key]
+            );
+        }
+        catch (error) {
+            if ((error as { code?: string } | null)?.code === '55P03') {
+                throw new GatekeeperDatabaseUnavailableError();
+            }
+            throw error;
+        }
+        finally {
+            await client.query('RESET lock_timeout').catch(() => {});
+        }
+    }
+
+    private async unlock(client: PoolClient, key: string, shared: boolean): Promise<void> {
+        const result = await client.query<{ released: boolean }>(
+            `SELECT pg_advisory_unlock${shared ? '_shared' : ''}(hashtext($1), hashtext($2)) AS released`,
+            [GATEKEEPER_LOCK_NAMESPACE, key]
+        );
+        if (!result.rows[0].released) throw new Error('Gatekeeper advisory lock was not held');
+    }
+
+    private async readCoordination(executor: Pool | PoolClient): Promise<{ owner: string }> {
+        const result = await executor.query<{ value: string }>(
+            'SELECT value FROM gatekeeper_metadata WHERE namespace = $1 AND key = $2',
+            [this.dbName, GATEKEEPER_COORDINATION_KEY]
+        ).catch(error => {
+            if (error.code === '42P01' || error.code === '42703') {
+                throw new GatekeeperDatabaseUnavailableError('Missing or incompatible Gatekeeper coordination metadata');
+            }
+            throw error;
+        });
+        let coordination: unknown;
+        try {
+            coordination = result.rows[0] && JSON.parse(result.rows[0].value);
+        }
+        catch {
+            throw new GatekeeperDatabaseUnavailableError('Invalid Gatekeeper coordination metadata');
+        }
+        if (!coordination || typeof coordination !== 'object'
+            || typeof (coordination as { owner?: unknown }).owner !== 'string'
+            || !(coordination as { owner: string }).owner
+            || (coordination as { version?: unknown }).version !== GATEKEEPER_COORDINATION_VERSION) {
+            throw new GatekeeperDatabaseUnavailableError('Incompatible or missing Gatekeeper coordination metadata');
+        }
+        return { owner: (coordination as { owner: string }).owner };
+    }
+
+    private async saveCoordination(client: PoolClient): Promise<void> {
+        await client.query(
+            `INSERT INTO gatekeeper_metadata(namespace, key, value) VALUES ($1, $2, $3)
+             ON CONFLICT(namespace, key) DO UPDATE SET value = excluded.value`,
+            [this.dbName, GATEKEEPER_COORDINATION_KEY, JSON.stringify({
+                owner: this.owner,
+                version: GATEKEEPER_COORDINATION_VERSION,
+            })]
+        );
     }
 
     private splitSuffix(did: string): string {
@@ -262,7 +436,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     private async ensureIndexEpoch(client?: PoolClient): Promise<string> {
-        const executor = client ?? this.getPool();
+        const executor = client ?? this.getExecutor();
         const existing = await executor.query<{ value: string }>(
             `SELECT value
              FROM gatekeeper_metadata
@@ -293,7 +467,38 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     private async getIndexEpoch(): Promise<string> {
-        return this.ensureIndexEpoch();
+        const result = await this.getExecutor().query<{ value: string }>(
+            `SELECT value FROM gatekeeper_metadata
+             WHERE namespace = $1 AND key = 'indexEpoch' LIMIT 1`,
+            [this.dbName]
+        );
+        if (!result.rows[0]?.value) {
+            throw new GatekeeperDatabaseUnavailableError('Missing Gatekeeper index epoch');
+        }
+        return result.rows[0].value;
+    }
+
+    private async validateLifecycleForTakeover(): Promise<void> {
+        try {
+            const state = await this.getLifecycleMetadata();
+            const checkpoint = (await this.getExecutor().query<{ seq: string }>(
+                'SELECT COALESCE(MAX(seq), 0)::text AS seq FROM gatekeeper_index_changes WHERE namespace = $1',
+                [this.dbName]
+            )).rows[0].seq;
+            const uncovered = (await this.getExecutor().query(`SELECT 1 FROM gatekeeper_index_changes
+                WHERE namespace = $1 AND seq > $2 AND kind = 'did'
+                    AND lifecycle_version IS DISTINCT FROM ${LIFECYCLE_VERSION} LIMIT 1`,
+            [this.dbName, state.checkedCursor])).rows.length > 0;
+            if (BigInt(state.checkedCursor) > BigInt(checkpoint) || uncovered) {
+                throw new Error('Lifecycle index requires a rebuild');
+            }
+        }
+        catch (error) {
+            if (error instanceof GatekeeperDatabaseUnavailableError) throw error;
+            throw new GatekeeperDatabaseUnavailableError(
+                'Gatekeeper lifecycle index requires an offline upgrade before rolling takeover'
+            );
+        }
     }
 
     private async insertEventRows(client: PoolClient, id: string, events: GatekeeperEvent[]): Promise<number> {
@@ -346,7 +551,11 @@ export default class DbPostgres implements GatekeeperDb {
         );
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false, signal?: AbortSignal): Promise<void> {
+        signal?.throwIfAborted();
+        if (resetDb && this.readOnly) {
+            throw new GatekeeperReadOnlyError();
+        }
         if (this.pool) {
             return;
         }
@@ -380,15 +589,110 @@ export default class DbPostgres implements GatekeeperDb {
             idleTimeoutMillis,
             maxLifetimeSeconds,
         });
+        if (this.readOnly) {
+            try {
+                await this.withRead(async () => {
+                    signal?.throwIfAborted();
+                    await this.getIndexEpoch();
+                    await this.validateLifecycleForTakeover();
+                    signal?.throwIfAborted();
+                });
+                return;
+            }
+            catch (error) {
+                try { await this.stop(); } catch { /* Preserve the startup failure. */ }
+                throw error;
+            }
+        }
+        let client: PoolClient;
         try {
-            await this.withTx(async client => {
-                await this.ensureSchema(client);
-                await this.ensureIndexEpoch(client);
-            });
-            await this.initializeLifecycleIndex();
-        } catch (error) {
-            try { await this.stop(); } catch { /* Preserve the startup failure. */ }
+            client = await this.pool.connect();
+        }
+        catch (error) {
+            await this.stop().catch(() => {});
             throw error;
+        }
+        let writerLocked = false;
+        let schemaLocked = false;
+        let failed = true;
+        const startupContext = { client, mode: 'write' as const, active: true, destroy: false };
+        try {
+            await this.acquireSessionLock(client, this.writerLock(), false);
+            writerLocked = true;
+            signal?.throwIfAborted();
+            await this.acquireSessionLock(client, GATEKEEPER_SCHEMA_LOCK, false);
+            schemaLocked = true;
+            signal?.throwIfAborted();
+            await this.context.run(startupContext, async () => {
+                const metadataTable = await client.query<{ present: boolean }>(
+                    "SELECT to_regclass('gatekeeper_metadata') IS NOT NULL AS present"
+                );
+                let coordinated = false;
+                if (metadataTable.rows[0].present) {
+                    const existing = await client.query<{ value: string }>(
+                        'SELECT value FROM gatekeeper_metadata WHERE namespace = $1 AND key = $2',
+                        [this.dbName, GATEKEEPER_COORDINATION_KEY]
+                    );
+                    if (existing.rows.length > 0) {
+                        await this.readCoordination(client);
+                        coordinated = true;
+                    }
+                }
+
+                if (resetDb) {
+                    const reason = await this.withTx(async transaction => {
+                        signal?.throwIfAborted();
+                        await this.ensureSchema(transaction);
+                        const reason = await this.resetInTx(transaction);
+                        const epoch = await this.ensureIndexEpoch(transaction);
+                        const state: LifecycleMetadata = {
+                            version: LIFECYCLE_VERSION,
+                            epoch,
+                            complete: true,
+                            checkedCursor: '0',
+                        };
+                        await transaction.query(`INSERT INTO gatekeeper_lifecycle(namespace, kind, id, record)
+                            VALUES ($1, 'metadata', 'version', $2::jsonb)`,
+                        [this.dbName, JSON.stringify({ version: LIFECYCLE_VERSION })]);
+                        await this.saveLifecycleMetadata(transaction, state);
+                        signal?.throwIfAborted();
+                        await this.saveCoordination(transaction);
+                        signal?.throwIfAborted();
+                        return reason;
+                    });
+                    log.info({ strategy: reason ? 'delete' : 'truncate', reason }, 'Gatekeeper database reset complete');
+                }
+                else {
+                    await this.withTx(async transaction => {
+                        await this.ensureSchema(transaction);
+                        await this.ensureIndexEpoch(transaction);
+                    });
+                    if (coordinated) await this.validateLifecycleForTakeover();
+                    await this.initializeLifecycleIndex();
+                    signal?.throwIfAborted();
+                    await this.withTx(async transaction => {
+                        signal?.throwIfAborted();
+                        await this.saveCoordination(transaction);
+                        signal?.throwIfAborted();
+                    });
+                }
+            });
+            failed = false;
+        }
+        finally {
+            startupContext.active = false;
+            let unlockFailed = false;
+            try {
+                if (schemaLocked) await this.unlock(client, GATEKEEPER_SCHEMA_LOCK, false);
+                if (writerLocked) await this.unlock(client, this.writerLock(), false);
+            }
+            catch {
+                unlockFailed = true;
+            }
+            client.release(failed || unlockFailed);
+            if (failed) {
+                try { await this.stop(); } catch { /* Preserve the startup failure. */ }
+            }
         }
     }
 
@@ -404,17 +708,13 @@ export default class DbPostgres implements GatekeeperDb {
             return false;
         }
 
-        const healthQuery = {
-            text: 'SELECT 1',
-            query_timeout: POSTGRES_HEALTH_QUERY_TIMEOUT_MS,
-        };
         const healthTimeoutMs = (this.pool.options.connectionTimeoutMillis
             ?? DEFAULT_POSTGRES_CONNECTION_TIMEOUT_MS)
             + POSTGRES_HEALTH_QUERY_TIMEOUT_MS;
 
         try {
             await withHealthCheckTimeout(
-                this.pool.query(healthQuery),
+                this.withRead(async () => undefined),
                 'Postgres readiness check timed out',
                 healthTimeoutMs
             );
@@ -481,30 +781,32 @@ export default class DbPostgres implements GatekeeperDb {
         return reason;
     }
 
+    private async resetInTx(client: PoolClient): Promise<string | undefined> {
+        const fallback = await this.tryTruncateForReset(client);
+        if (fallback) {
+            await client.query('DELETE FROM gatekeeper_lifecycle WHERE namespace = $1', [this.dbName]);
+        }
+        await client.query("DELETE FROM gatekeeper_metadata WHERE namespace = $1 AND key = 'lifecycle'", [this.dbName]);
+        if (fallback) {
+            await client.query('DELETE FROM gatekeeper_events WHERE namespace = $1', [this.dbName]);
+            await client.query('DELETE FROM gatekeeper_queue WHERE namespace = $1', [this.dbName]);
+            await client.query('DELETE FROM gatekeeper_blocks WHERE namespace = $1', [this.dbName]);
+            await client.query('DELETE FROM gatekeeper_index_changes WHERE namespace = $1', [this.dbName]);
+        }
+        await client.query(
+            `INSERT INTO gatekeeper_metadata (namespace, key, value)
+             VALUES ($1, 'indexEpoch', $2)
+             ON CONFLICT (namespace, key) DO UPDATE SET value = excluded.value`,
+            [this.dbName, randomUUID()]
+        );
+        return fallback;
+    }
+
     async resetDb(): Promise<void> {
-        return this.runExclusive(async () => {
-            const reason = await this.withTx(async client => {
-                const fallback = await this.tryTruncateForReset(client);
-                if (fallback) {
-                    await client.query('DELETE FROM gatekeeper_lifecycle WHERE namespace = $1', [this.dbName]);
-                }
-                await client.query("DELETE FROM gatekeeper_metadata WHERE namespace = $1 AND key = 'lifecycle'", [this.dbName]);
-                if (fallback) {
-                    await client.query('DELETE FROM gatekeeper_events WHERE namespace = $1', [this.dbName]);
-                    await client.query('DELETE FROM gatekeeper_queue WHERE namespace = $1', [this.dbName]);
-                    await client.query('DELETE FROM gatekeeper_blocks WHERE namespace = $1', [this.dbName]);
-                    await client.query('DELETE FROM gatekeeper_index_changes WHERE namespace = $1', [this.dbName]);
-                }
-                await client.query(
-                    `INSERT INTO gatekeeper_metadata (namespace, key, value)
-                     VALUES ($1, 'indexEpoch', $2)
-                     ON CONFLICT (namespace, key) DO UPDATE SET value = excluded.value`,
-                    [this.dbName, randomUUID()]
-                );
-                return fallback;
-            });
+        return this.withWrite(() => this.runExclusive(async () => {
+            const reason = await this.withTx(client => this.resetInTx(client));
             log.info({ strategy: reason ? 'delete' : 'truncate', reason }, 'Gatekeeper database reset complete');
-        });
+        }));
     }
 
     private async addEventStrict(
@@ -580,7 +882,7 @@ export default class DbPostgres implements GatekeeperDb {
         return this.runExclusive(async () => {
             const id = this.splitSuffix(did);
             if (queueRegistries.length === 0) {
-                return this.addEventStrict(this.getPool(), did, id, event);
+                return this.addEventStrict(this.getExecutor(), did, id, event);
             }
 
             return this.withTx(async client => {
@@ -635,7 +937,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getEvents(did: string): Promise<GatekeeperEvent[]> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
         const id = this.splitSuffix(did);
         const result = await pool.query<EventRow>(
             `SELECT event
@@ -713,7 +1015,7 @@ export default class DbPostgres implements GatekeeperDb {
 
     async initializeLifecycleIndex(): Promise<void> {
         return this.runExclusive(async () => {
-            const pool = this.getPool();
+            const pool = this.getExecutor();
             const epoch = await this.getIndexEpoch();
             const checkpoint = (await pool.query<{ seq: string }>(
                 'SELECT COALESCE(MAX(seq), 0)::text AS seq FROM gatekeeper_index_changes WHERE namespace = $1', [this.dbName])).rows[0].seq;
@@ -768,7 +1070,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getLifecycleMetadata(): Promise<LifecycleMetadata> {
-        const row = (await this.getPool().query<{ value: string }>(
+        const row = (await this.getExecutor().query<{ value: string }>(
             `SELECT value FROM gatekeeper_metadata WHERE namespace = $1 AND key = 'lifecycle'
                 AND EXISTS(SELECT 1 FROM gatekeeper_lifecycle WHERE namespace = $1 AND kind = 'metadata' AND id = 'version')`, [this.dbName])).rows[0];
         const state: LifecycleMetadata | undefined = row && JSON.parse(row.value);
@@ -779,7 +1081,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getLifecycle(did: string): Promise<DIDLifecycle | null> {
-        const row = (await this.getPool().query<{ record: DIDLifecycle }>(
+        const row = (await this.getExecutor().query<{ record: DIDLifecycle }>(
             "SELECT record FROM gatekeeper_lifecycle WHERE namespace = $1 AND kind = 'did' AND id = $2",
             [this.dbName, this.splitSuffix(did)])).rows[0];
         return row ? this.parseLifecycle(row.record) : null;
@@ -796,7 +1098,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getDueDIDs(cutoff: number, limit: number, after?: DueDIDCursor): Promise<DIDLifecycle[]> {
-        const result = await this.getPool().query<{ record: DIDLifecycle }>(`SELECT record FROM gatekeeper_lifecycle
+        const result = await this.getExecutor().query<{ record: DIDLifecycle }>(`SELECT record FROM gatekeeper_lifecycle
             WHERE namespace = $1 AND kind = 'did' AND NOT unresolved
                 AND COALESCE((record->>'unresolved')::boolean, false) = false AND expires_at < $2
                 AND (expires_at, id) > ($3::bigint, $4::text)
@@ -806,26 +1108,26 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getControlledDIDs(controller: string, limit: number, after?: string): Promise<DIDLifecycle[]> {
-        const result = await this.getPool().query<{ record: DIDLifecycle }>(`SELECT record FROM gatekeeper_lifecycle
+        const result = await this.getExecutor().query<{ record: DIDLifecycle }>(`SELECT record FROM gatekeeper_lifecycle
             WHERE namespace = $1 AND kind = 'did' AND controller = $2 AND id > $3 AND record->>'type' = 'asset'
             ORDER BY id LIMIT $4`, [this.dbName, this.splitSuffix(controller), after ?? '', lifecycleLimit(limit)]);
         return result.rows.map(row => this.parseLifecycle(row.record));
     }
 
     async hasUnresolvedLifecycle(): Promise<boolean> {
-        return (await this.getPool().query(`SELECT 1 FROM gatekeeper_lifecycle
+        return (await this.getExecutor().query(`SELECT 1 FROM gatekeeper_lifecycle
             WHERE namespace = $1 AND kind = 'did' AND unresolved LIMIT 1`, [this.dbName])).rows.length > 0;
     }
 
     async getExpirationJobs(limit: number, after?: string): Promise<ExpirationJob[]> {
-        const result = await this.getPool().query<{ record: ExpirationJob }>(`SELECT record FROM gatekeeper_lifecycle
+        const result = await this.getExecutor().query<{ record: ExpirationJob }>(`SELECT record FROM gatekeeper_lifecycle
             WHERE namespace = $1 AND kind = 'job' AND id > $2 ORDER BY id LIMIT $3`,
         [this.dbName, after ?? '', lifecycleLimit(limit)]);
         return result.rows.map(row => this.parseExpirationJob(row.record));
     }
 
     async getExpirationJob(suffix: string): Promise<ExpirationJob | null> {
-        const row = (await this.getPool().query<{ record: unknown }>(
+        const row = (await this.getExecutor().query<{ record: unknown }>(
             "SELECT record FROM gatekeeper_lifecycle WHERE namespace = $1 AND kind = 'job' AND id = $2", [this.dbName, suffix])).rows[0];
         return row ? this.parseExpirationJob(row.record) : null;
     }
@@ -833,16 +1135,16 @@ export default class DbPostgres implements GatekeeperDb {
     async saveExpirationJob(suffix: string, job: ExpirationJob | null): Promise<void> {
         if (job && (!isExpirationJob(job) || job.suffix !== suffix)) throw new Error('Invalid expiration cleanup record');
         if (!job) {
-            await this.getPool().query("DELETE FROM gatekeeper_lifecycle WHERE namespace = $1 AND kind = 'job' AND id = $2", [this.dbName, suffix]);
+            await this.getExecutor().query("DELETE FROM gatekeeper_lifecycle WHERE namespace = $1 AND kind = 'job' AND id = $2", [this.dbName, suffix]);
             return;
         }
-        await this.getPool().query(`INSERT INTO gatekeeper_lifecycle(namespace, kind, id, record)
+        await this.getExecutor().query(`INSERT INTO gatekeeper_lifecycle(namespace, kind, id, record)
             VALUES ($1, 'job', $2, $3::jsonb) ON CONFLICT(namespace, kind, id) DO UPDATE SET record = excluded.record`,
         [this.dbName, suffix, JSON.stringify(job)]);
     }
 
     async getAllKeys(): Promise<string[]> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
         const result = await pool.query<{ id: string }>(
             `SELECT DISTINCT id
              FROM gatekeeper_events
@@ -855,7 +1157,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     private async getIndexCheckpointCursor(): Promise<string> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
         const result = await pool.query<SeqRow>(
             `SELECT COALESCE(MAX(seq), 0) AS seq
              FROM gatekeeper_index_changes
@@ -867,7 +1169,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async exportIndexSnapshot(_options?: IndexExportSnapshotOptions): Promise<IndexExportResponse> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
         const options = _options ?? {};
         const limit = normalizeIndexExportLimit(options.limit);
         const cursor = options.cursor ?? null;
@@ -893,7 +1195,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async exportIndexChanges(_options?: IndexExportChangesOptions): Promise<IndexExportResponse> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
         const options = _options ?? {};
         const afterSeq = parseIndexExportCursor(options.cursor);
         const limit = normalizeIndexExportLimit(options.limit);
@@ -932,7 +1234,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async queueOperation(registry: string, op: Operation): Promise<number> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
 
         const result = await pool.query<LengthRow>(
             `INSERT INTO gatekeeper_queue (namespace, id, ops)
@@ -951,7 +1253,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getQueue(registry: string, limit?: number): Promise<Operation[]> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
 
         const result = limit === undefined
             ? await pool.query<QueueRow>(
@@ -1048,7 +1350,7 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async getBlock(registry: string, blockId?: BlockId): Promise<BlockInfo | null> {
-        const pool = this.getPool();
+        const pool = this.getExecutor();
 
         try {
             let result;

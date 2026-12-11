@@ -15,9 +15,9 @@ export default class DbJson extends AbstractJson {
         writeJsonDbFile(this.dbName, this.dataFolder, db);
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false): Promise<void> {
         this.loadDb();
-        await super.start();
+        await super.start(resetDb);
     }
 
     async resetDb(): Promise<void> {

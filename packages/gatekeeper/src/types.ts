@@ -279,7 +279,7 @@ export interface CollectExpiredDIDsResult {
 }
 
 export interface GatekeeperDb {
-    start(): Promise<void>;
+    start(resetDb?: boolean, signal?: AbortSignal): Promise<void>;
     stop(): Promise<void>;
     isReady(): Promise<boolean>;
     resetDb(): Promise<void | number | JsonDbFile>;
@@ -343,6 +343,7 @@ export interface GetStatusResult {
     uptimeSeconds: number;
     eventsQueue: EventQueueStatus;
     memoryUsage: NodeJS.MemoryUsage;
+    role?: 'writer' | 'reader';
 }
 
 export interface EventQueueStatus {
@@ -361,7 +362,6 @@ export interface StatusRequestOptions {
 
 export interface GatekeeperInterface {
     listRegistries(): Promise<string[]>;
-    resetDb(): Promise<boolean>;
     verifyDb(options?: { chatty?: boolean }): Promise<VerifyDbResult>;
     createDID(operation: Operation): Promise<string>;
     resolveDID(did: string, options?: ResolveDIDOptions): Promise<MdipDocument>;
