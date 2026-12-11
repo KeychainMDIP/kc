@@ -1,9 +1,11 @@
 package org.keychain.keymaster;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Tag;
@@ -72,6 +74,46 @@ class LiveResponseTest {
         assertEquals(challengeDid, response.get("challenge"));
         assertEquals(1, credentials.size());
         assertEquals(vcDid, credentials.get(0).get("vc"));
+    }
+
+    @Test
+    void presentsSelectedCredentialForRepeatedSchema() {
+        Keymaster keymaster = newKeymaster();
+        String alice = keymaster.createId("Alice");
+        String bob = keymaster.createId("Bob");
+        keymaster.createId("Victor");
+
+        keymaster.setCurrentId("Alice");
+        String schema = keymaster.createSchema(TestFixtures.mockSchema());
+        Map<String, String> firstClaims = Map.of("email", "first@example.com");
+        Map<String, String> secondClaims = Map.of("email", "second@example.com");
+        String first = keymaster.issueCredential(keymaster.bindCredential(schema, bob, null, null, Map.copyOf(firstClaims)));
+        String second = keymaster.issueCredential(keymaster.bindCredential(schema, bob, null, null, Map.copyOf(secondClaims)));
+
+        keymaster.setCurrentId("Victor");
+        String challenge = keymaster.createChallenge(Map.of("credentials", List.of(
+            Map.of("schema", schema), Map.of("schema", schema, "issuers", List.of(alice))
+        )), LiveTestSupport.localAssets());
+
+        keymaster.setCurrentId("Bob");
+        assertTrue(keymaster.acceptCredential(first));
+        CreateResponseOptions options = LiveTestSupport.localResponse();
+        options.credentialDids = Arrays.asList(null, second);
+        assertEquals("Invalid parameter: credentialDids[1]", assertThrows(IllegalArgumentException.class,
+            () -> keymaster.createResponse(challenge, options)).getMessage());
+
+        assertTrue(keymaster.acceptCredential(second));
+        String response = keymaster.createResponse(challenge, options);
+
+        keymaster.setCurrentId("Victor");
+        CreateResponseOptions verification = new CreateResponseOptions();
+        verification.publish = false;
+        Map<String, Object> verified = keymaster.verifyResponse(response, verification);
+        assertEquals(true, verified.get("match"));
+        List<?> presentations = (List<?>) verified.get("vps");
+        assertEquals(2, presentations.size());
+        assertEquals(firstClaims, ((Map<?, ?>) presentations.get(0)).get("credential"));
+        assertEquals(secondClaims, ((Map<?, ?>) presentations.get(1)).get("credential"));
     }
 
     @Test
