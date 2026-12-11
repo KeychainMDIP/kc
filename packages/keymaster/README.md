@@ -106,27 +106,6 @@ default. Set `timeoutMs` to use a different positive, finite deadline. Long-runn
 services can pass an `AbortSignal` as `signal`. Aborting it cancels active
 requests and readiness waits.
 
-### Select credentials for a challenge response
-
-Pass `credentialDids` to `createResponse()` to present specific held credentials:
-
-```js
-const responseDid = await keymaster.createResponse(challengeDid, {
-    credentialDids: [null, chosenCredentialDid],
-});
-```
-
-Each position refers to the same entry in `challenge.credentials`, including
-when a schema is requested more than once. A `null` or omitted trailing entry
-keeps automatic selection of the first valid match in wallet order; it does not
-skip the request. Omit the option to select automatically for every request.
-An explicit DID must be held by the responder and pass the usual subject,
-schema, issuer, validity and signature checks. Invalid selections reject the
-request before any presentations are created, with no automatic substitution.
-
-For `KeymasterClient` or `POST /api/v1/response`, upgrade the Keymaster server
-before relying on explicit selection. Older servers ignore the option.
-
 ### Wallet cleanup
 
 `fixWallet()` removes malformed DIDs and entries whose resolved DID document is
