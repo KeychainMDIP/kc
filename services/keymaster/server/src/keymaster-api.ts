@@ -1386,6 +1386,12 @@ v1router.post('/challenge', async (req, res) => {
  *                     type: integer
  *                     description: Milliseconds to wait between retries.
  *                     default: 1000
+ *                   credentialDids:
+ *                     type: array
+ *                     description: Held credential DIDs by position in challenge.credentials. Null or omitted trailing items select automatically. Invalid explicit selections fail without a fallback.
+ *                     items:
+ *                       type: string
+ *                       nullable: true
  *                   encryptForSender:
  *                     type: boolean
  *                     description: Whether to include an encrypted copy for the sender (the responding party). Defaults to true.
