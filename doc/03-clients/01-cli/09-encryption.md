@@ -8,6 +8,8 @@ slug: encryption
 
 Encryption scrambles data so only authorized parties can read it. Keymaster creates encrypted asset DIDs that the intended recipient can decrypt. By default, it also stores a sender-encrypted copy so the sender can read the asset later.
 
+Both `encrypt-file` and `encrypt-message` accept `-r, --registry <registry>`. They use Keymaster's default registry if you omit the flag. Use `--registry local` when the sender and recipient use the same Gatekeeper.
+
 ## Encrypting a file
 
 Encrypt a text file for an agent DID or a local alias:
