@@ -30,12 +30,12 @@ class KeymasterConfigurationTest {
         config.setRegistry("local");
         KeymasterService service = new KeymasterService(new WalletJsonMemory<>(WalletEncFile.class), gatekeeper, config);
         service.initWithPassphrase("passphrase", true);
-        service.createId("Alice");
+        service.createId("Alice", null);
         WalletEncFile exported = service.exportEncryptedWallet();
         service.resetWallet("passphrase");
-        service.createId("Bob");
+        service.createId("Bob", null);
         service.initWithUploadedWallet("passphrase", exported);
-        service.createId("Carol");
+        service.createId("Carol", null);
         verify(gatekeeper, times(3)).createDID(any());
     }
 

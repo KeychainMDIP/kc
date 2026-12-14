@@ -5,7 +5,7 @@ import { VerifiableCredential } from '@mdip/keymaster/types';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import { copyJSON } from '@mdip/common/utils';
-import { InvalidDIDError, ExpectedExceptionError, UnknownIDError } from '@mdip/common/errors';
+import { InvalidDIDError, UnknownIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { TestHelper, mockJson, mockSchema } from './helper.ts';
 import { createTestKeymaster } from './testUtils.ts';
@@ -52,12 +52,7 @@ describe('listCredentials', () => {
     });
 
     it('raises an exception if invalid ID specified', async () => {
-        try {
-            await keymaster.listCredentials('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.listCredentials('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -72,23 +67,13 @@ describe('getCredential', () => {
     });
 
     it('raises an exception if invalid DID specified', async () => {
-        try {
-            await keymaster.getCredential('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.getCredential('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 
     it('raises an exception if DID specified that is not a credential', async () => {
-        try {
-            const agentDID = await keymaster.createId('Rando');
-            await keymaster.getCredential(agentDID);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: did not encrypted');
-        }
+        const agentDID = await keymaster.createId('Rando');
+        await expect(keymaster.getCredential(agentDID))
+            .rejects.toHaveProperty('message', 'Invalid parameter: did not encrypted');
     });
 
     it('return null if not a verifiable credential', async () => {
@@ -123,22 +108,12 @@ describe('removeCredential', () => {
     });
 
     it('raises an exception if no DID specified', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.removeCredential();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.removeCredential()).rejects.toHaveProperty('message', InvalidDIDError.type);
     });
 
     it('raises an exception if invalid DID specified', async () => {
-        try {
-            await keymaster.removeCredential('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.removeCredential('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -179,13 +154,8 @@ describe('publishCredential', () => {
         const bob = await keymaster.createId('Bob');
         const did = await keymaster.encryptJSON(mockJson, bob);
 
-        try {
-            await keymaster.publishCredential(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toContain('did is not a credential');
-        }
+        await expect(keymaster.publishCredential(did))
+            .rejects.toHaveProperty('message', expect.stringContaining('did is not a credential'));
     });
 
     it('should reject publishing another subject\'s credential', async () => {
@@ -230,25 +200,15 @@ describe('unpublishCredential', () => {
     });
 
     it('should throw an exception when no current ID', async () => {
-        try {
-            await keymaster.unpublishCredential('mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Keymaster: No current ID');
-        }
+        await expect(keymaster.unpublishCredential('mock'))
+            .rejects.toHaveProperty('message', 'Keymaster: No current ID');
     });
 
     it('should throw an exception when credential invalid', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            await keymaster.unpublishCredential('did:test:mock49');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: did');
-        }
+        await expect(keymaster.unpublishCredential('did:test:mock49'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: did');
     });
 
     it('should throw an exception when credential not found', async () => {
@@ -257,13 +217,8 @@ describe('unpublishCredential', () => {
         const boundCredential = await keymaster.bindCredential(credentialDid, bob);
         const did = await keymaster.issueCredential(boundCredential);
 
-        try {
-            await keymaster.unpublishCredential(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: did');
-        }
+        await expect(keymaster.unpublishCredential(did))
+            .rejects.toHaveProperty('message', 'Invalid parameter: did');
     });
 });
 
@@ -553,13 +508,8 @@ describe('issueCredential', () => {
 
         await keymaster.setCurrentId('Bob');
 
-        try {
-            await keymaster.issueCredential(boundCredential);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: credential.issuer');
-        }
+        await expect(keymaster.issueCredential(boundCredential))
+            .rejects.toHaveProperty('message', 'Invalid parameter: credential.issuer');
     });
 
     it('should throw an exception on unbound credential without binding options', async () => {
@@ -568,13 +518,8 @@ describe('issueCredential', () => {
         const schema = await keymaster.createSchema(mockSchema);
         const unboundCredential = await keymaster.createTemplate(schema);
 
-        try {
-            await keymaster.issueCredential(unboundCredential);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: credential.issuer');
-        }
+        await expect(keymaster.issueCredential(unboundCredential))
+            .rejects.toHaveProperty('message', 'Invalid parameter: credential.issuer');
     });
 });
 
@@ -597,13 +542,8 @@ describe('sendCredential', () => {
     it('should throw an exception on invalid credential', async () => {
         const bob = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.sendCredential(bob);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: did not encrypted');
-        }
+        await expect(keymaster.sendCredential(bob))
+            .rejects.toHaveProperty('message', 'Invalid parameter: did not encrypted');
     });
 
     it('should return null for an encrypted non-credential', async () => {
@@ -815,79 +755,47 @@ describe('updateCredential', () => {
         const did = await keymaster.issueCredential(boundCredential);
         const vc = (await keymaster.getCredential(did))!;
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing args
-            await keymaster.updateCredential();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing args
+        await expect(keymaster.updateCredential()).rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // Pass agent DID instead of credential DID
-            await keymaster.updateCredential(bob, vc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: did not encrypted');
-        }
+        // Pass agent DID instead of credential DID
+        await expect(keymaster.updateCredential(bob, vc))
+            .rejects.toHaveProperty('message', 'Invalid parameter: did not encrypted');
 
-        try {
+        {
             // Pass cipher DID instead of credential DID
             const cipherDID = await keymaster.encryptMessage('mock', bob);
-            await keymaster.updateCredential(cipherDID, vc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: did not encrypted JSON');
+            await expect(keymaster.updateCredential(cipherDID, vc))
+                .rejects.toHaveProperty('message', 'Invalid parameter: did not encrypted JSON');
         }
 
-        try {            // Pass cipher DID instead of credential DID
+        {
+            // Pass cipher DID instead of credential DID
             const cipherDID = await keymaster.encryptJSON({ bob }, bob);
-            await keymaster.updateCredential(cipherDID, vc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: did is not a credential');
+            await expect(keymaster.updateCredential(cipherDID, vc))
+                .rejects.toHaveProperty('message', 'Invalid parameter: did is not a credential');
         }
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing args
-            await keymaster.updateCredential(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: credential');
-        }
+        // @ts-expect-error Testing invalid usage, missing args
+        await expect(keymaster.updateCredential(did))
+            .rejects.toHaveProperty('message', 'Invalid parameter: credential');
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.updateCredential(did, {});
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: credential');
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.updateCredential(did, {}))
+            .rejects.toHaveProperty('message', 'Invalid parameter: credential');
 
-        try {
+        {
             const vc2 = copyJSON(vc);
             delete vc2.credential;
-            await keymaster.updateCredential(did, vc2);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: credential');
+            await expect(keymaster.updateCredential(did, vc2))
+                .rejects.toHaveProperty('message', 'Invalid parameter: credential');
         }
 
-        try {
+        {
             const vc2 = copyJSON(vc);
             delete vc2.credentialSubject;
-            await keymaster.updateCredential(did, vc2);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: credential');
+            await expect(keymaster.updateCredential(did, vc2))
+                .rejects.toHaveProperty('message', 'Invalid parameter: credential');
         }
     });
 });
@@ -920,13 +828,8 @@ describe('revokeCredential', () => {
         expect(revoked.didDocument).toStrictEqual({ id: did });
         expect(revoked.didDocumentMetadata!.deactivated).toBe(true);
 
-        try {
-            await keymaster.revokeCredential(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: DID deactivated');
-        }
+        await expect(keymaster.revokeCredential(did))
+            .rejects.toHaveProperty('message', 'Invalid operation: DID deactivated');
     });
 
     it('should throw exception if user does not control verifiable credential', async () => {
@@ -942,13 +845,7 @@ describe('revokeCredential', () => {
         await keymaster.setCurrentId('Bob');
         await keymaster.removeId('Alice');
 
-        try {
-            await keymaster.revokeCredential(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.revokeCredential(did)).rejects.toHaveProperty('type', UnknownIDError.type);
 
     });
 });

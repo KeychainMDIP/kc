@@ -1,3 +1,4 @@
+import { createWhitelistBlockList, isRateLimitWhitelistedRequest } from '@mdip/common/rate-limit';
 import express, { type RequestHandler } from 'express';
 import cors from 'cors';
 import path from 'path';
@@ -5,15 +6,20 @@ import { fileURLToPath } from 'url';
 import { EventEmitter } from 'events';
 import rateLimit from 'express-rate-limit';
 
-import Gatekeeper from '@mdip/gatekeeper';
+import Gatekeeper, {
+    MAX_OPERATION_PAGE_BYTES,
+    MAX_OPERATION_PAGE_COUNT,
+    QUEUE_OPERATION_EXCEEDS_PAGE_LIMIT,
+} from '@mdip/gatekeeper';
 import DbJsonCache from '@mdip/gatekeeper/db/json-cache';
 import DbRedis from '@mdip/gatekeeper/db/redis';
 import DbSqlite from '@mdip/gatekeeper/db/sqlite';
 import DbMongo from '@mdip/gatekeeper/db/mongo';
 import DbPostgres from '@mdip/gatekeeper/db/postgres';
 import {
-    CheckDIDsResult,
+    ExpirationContinuation,
     Operation,
+    QueueReadOptions,
     ResolveDIDOptions,
 } from '@mdip/gatekeeper/types';
 import KuboClient from '@mdip/ipfs/kubo';
@@ -21,19 +27,16 @@ import { childLogger } from '@mdip/common/logger';
 import ClusterClient from '@mdip/ipfs/cluster';
 import config from './config.js';
 import {
-    createWhitelistBlockList,
-    formatBytes,
-    formatDuration,
     DatabaseUnavailableError,
     databaseUnavailableResponse,
     exportIndexWithReadiness,
-    isRateLimitWhitelistedRequest,
     isGatekeeperReady,
     logRequest,
     parseIndexExportRequest,
     rateLimitWindowUnits,
     shouldSkipRateLimitPath,
     stopGatekeeper,
+    runExpirationCleanup,
 } from './helpers.js';
 
 EventEmitter.defaultMaxListeners = 100;
@@ -89,7 +92,7 @@ if (config.gatekeeperTrustProxy) {
     app.set('trust proxy', true);
 }
 
-const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist);
+const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist, log);
 const rateLimitWindowUnit = config.rateLimitWindowUnit as keyof typeof rateLimitWindowUnits;
 const rateLimitWindowMs = config.rateLimitWindowValue * (rateLimitWindowUnits[rateLimitWindowUnit] ?? rateLimitWindowUnits.minute);
 
@@ -234,48 +237,20 @@ v1router.get('/version', trackedRoute(async (req, res) => {
  *                 uptimeSeconds:
  *                   type: integer
  *                   description: The number of seconds since the server started.
- *                 dids:
+ *                 eventsQueue:
  *                   type: object
- *                   description: Detailed statistics of DID checks.
+ *                   description: Live queue counts without operation payloads. DID statistics are available from Search Server /status.
  *                   properties:
+ *                     staged:
+ *                       type: integer
+ *                     pending:
+ *                       type: integer
+ *                     processing:
+ *                       type: integer
  *                     total:
  *                       type: integer
- *                       description: Total number of DIDs processed.
- *                     byType:
- *                       type: object
- *                       description: Breakdown of DIDs by type.
- *                       properties:
- *                         agents:
- *                           type: integer
- *                           description: Number of DIDs of type "agent".
- *                         assets:
- *                           type: integer
- *                           description: Number of DIDs of type "asset".
- *                         confirmed:
- *                           type: integer
- *                           description: Number of DIDs that have been confirmed.
- *                         unconfirmed:
- *                           type: integer
- *                           description: Number of DIDs that remain unconfirmed.
- *                         ephemeral:
- *                           type: integer
- *                           description: Number of DIDs with an expiration (validUntil) set.
- *                         invalid:
- *                           type: integer
- *                           description: Number of DIDs that could not be resolved or are invalid.
- *                     byRegistry:
- *                       type: object
- *                       description: Count of DIDs grouped by registry.
- *                       additionalProperties:
- *                         type: integer
- *                     byVersion:
- *                       type: object
- *                       description: Count of DIDs grouped by version.
- *                       additionalProperties:
- *                         type: integer
- *                     eventsQueue:
- *                       type: object
- *                       description: Details of the events queue.
+ *                     active:
+ *                       type: boolean
  *                 memoryUsage:
  *                   type: object
  *                   description: Memory usage statistics provided by Node.
@@ -1043,6 +1018,10 @@ v1router.post('/dids/', trackedRoute(async (req, res) => {
  *               includeOperations:
  *                 type: boolean
  *                 description: Changes-only. Include event-level operation records for consumers that need replay order.
+ *               includeDIDHistories:
+ *                 type: boolean
+ *                 default: true
+ *                 description: Changes-only. Set false to omit live DID histories and return only per-page DID removal records in dids. Independent of includeOperations. Snapshots always include histories.
  *
  *     responses:
  *       200:
@@ -1099,6 +1078,7 @@ v1router.post('/dids/', trackedRoute(async (req, res) => {
  *                       type: boolean
  *                     dids:
  *                       type: array
+ *                       description: Changed DID histories by default. When includeDIDHistories is false, only per-page DID removals, consolidated by canonical DID suffix, are returned.
  *                       items:
  *                         type: object
  *                     blocks:
@@ -1363,7 +1343,12 @@ v1router.post('/dids/export', trackedRoute(async (req, res) => {
  *                   description: Number of new events queued.
  *                 processed:
  *                   type: integer
- *                   description: Number of events recognized as duplicates (already known).
+ *                   description: Number of events already staged, processing, or retained pending.
+ *                 processedIndices:
+ *                   type: array
+ *                   description: Zero-based indexes of those already-pending events in `dids.flat()` order.
+ *                   items:
+ *                     type: integer
  *                 rejected:
  *                   type: integer
  *                   description: Number of events that failed validation (bad signature, size limit, etc.).
@@ -1372,9 +1357,17 @@ v1router.post('/dids/export', trackedRoute(async (req, res) => {
  *                   description: Zero-based indexes of rejected events in the original submitted batch order (for importDIDs this is `dids.flat()` order).
  *                   items:
  *                     type: integer
+ *                 capacityDeferred:
+ *                   type: integer
+ *                   description: Number of valid events refused because transient admission capacity was full.
+ *                 capacityDeferredIndices:
+ *                   type: array
+ *                   description: Zero-based indexes of retryable capacity-refused events in `dids.flat()` order.
+ *                   items:
+ *                     type: integer
  *                 total:
  *                   type: integer
- *                   description: Total number of events in the queue after this import.
+ *                   description: Total number of staged, processing, and retained-pending events.
  *       500:
  *         description: Internal Server Error.
  *         content:
@@ -1479,6 +1472,14 @@ v1router.post('/batch/export', trackedRoute(async (req, res) => {
  *   post:
  *     summary: Import a batch of DID events
  *
+ *     parameters:
+ *       - in: header
+ *         name: X-MDIP-Index-Epoch
+ *         required: false
+ *         schema:
+ *           type: string
+ *         description: Expected index epoch from index export. Old-epoch work is rejected after a database reset.
+ *
  *     requestBody:
  *       required: true
  *       content:
@@ -1544,7 +1545,12 @@ v1router.post('/batch/export', trackedRoute(async (req, res) => {
  *                   description: Number of new, valid events that were queued.
  *                 processed:
  *                   type: integer
- *                   description: Number of events recognized as duplicates.
+ *                   description: Number of events already staged, processing, or retained pending.
+ *                 processedIndices:
+ *                   type: array
+ *                   description: Zero-based indexes of those already-pending events in the submitted batch.
+ *                   items:
+ *                     type: integer
  *                 rejected:
  *                   type: integer
  *                   description: Number of events that failed validation.
@@ -1553,10 +1559,28 @@ v1router.post('/batch/export', trackedRoute(async (req, res) => {
  *                   description: Zero-based indexes of rejected events in the original submitted batch order.
  *                   items:
  *                     type: integer
+ *                 capacityDeferred:
+ *                   type: integer
+ *                   description: Number of valid events refused because transient admission capacity was full.
+ *                 capacityDeferredIndices:
+ *                   type: array
+ *                   description: Zero-based indexes of retryable capacity-refused events in the submitted batch.
+ *                   items:
+ *                     type: integer
  *                 total:
  *                   type: integer
- *                   description: The total event queue size after this import.
+ *                   description: Total number of staged, processing, and retained-pending events.
  *
+ *       409:
+ *         description: The expected index epoch changed. Refresh the index and discard old synchronization work.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   enum: [gatekeeper_index_epoch_changed]
  *       500:
  *         description: Internal Server Error.
  *         content:
@@ -1567,9 +1591,13 @@ v1router.post('/batch/export', trackedRoute(async (req, res) => {
 v1router.post('/batch/import', trackedRoute(async (req, res) => {
     try {
         const batch = req.body;
-        const response = await gatekeeper.importBatch(batch);
+        const response = await gatekeeper.importBatch(batch, req.get('X-MDIP-Index-Epoch'));
         res.json(response);
     } catch (error: any) {
+        if (error?.code === 'gatekeeper_index_epoch_changed') {
+            res.status(409).json({ error: error.code });
+            return;
+        }
         log.error({ error }, 'Request error');
         res.status(500).send(error.toString());
     }
@@ -1590,10 +1618,30 @@ v1router.post('/batch/import', trackedRoute(async (req, res) => {
  *         description: >
  *           The name of the registry whose queue is being retrieved.
  *           Valid values may include "local", "hyperswarm", "TBTC", "TFTC", etc.
+ *       - in: query
+ *         name: limit
+ *         required: false
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 300
+ *           default: 300
+ *         description: Maximum operations to return in the head page.
+ *       - in: query
+ *         name: maxBytes
+ *         required: false
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 524288
+ *           default: 524288
+ *         description: >
+ *           Maximum exact UTF-8 byte length of a non-empty serialized operation
+ *           array, including brackets and commas. An empty queue still returns [].
  *
  *     responses:
  *       200:
- *         description: An array of queued event objects for the specified registry.
+ *         description: The bounded head page of queued event objects for the specified registry.
  *         content:
  *           application/json:
  *             schema:
@@ -1634,6 +1682,18 @@ v1router.post('/batch/import', trackedRoute(async (req, res) => {
  *                     type: string
  *                     description: The DID that this queue event references (often identical to `operation.did`).
  *
+ *       400:
+ *         description: Invalid queue page limit.
+ *       409:
+ *         description: The head operation exceeds the requested queue page byte limit.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   enum: [queue_operation_exceeds_page_limit]
  *       500:
  *         description: Internal Server Error.
  *         content:
@@ -1643,9 +1703,33 @@ v1router.post('/batch/import', trackedRoute(async (req, res) => {
  */
 v1router.get('/queue/:registry', trackedRoute(async (req, res) => {
     try {
-        const queue = await gatekeeper.getQueue(req.params.registry);
+        const options: QueueReadOptions = {};
+        for (const [name, maximum] of [
+            ['limit', MAX_OPERATION_PAGE_COUNT],
+            ['maxBytes', MAX_OPERATION_PAGE_BYTES],
+        ] as const) {
+            const raw = req.query[name];
+            if (raw === undefined) {
+                continue;
+            }
+            if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw)) {
+                res.status(400).json({ error: `invalid_${name}` });
+                return;
+            }
+            const value = Number(raw);
+            if (!Number.isSafeInteger(value) || value > maximum) {
+                res.status(400).json({ error: `invalid_${name}` });
+                return;
+            }
+            options[name] = value;
+        }
+        const queue = await gatekeeper.getQueue(req.params.registry, options);
         res.json(queue);
     } catch (error: any) {
+        if (error?.code === QUEUE_OPERATION_EXCEEDS_PAGE_LIMIT) {
+            res.status(409).json({ error: error.code });
+            return;
+        }
         log.error({ error }, 'Request error');
         res.status(500).send(error.toString());
     }
@@ -1658,6 +1742,12 @@ v1router.get('/queue/:registry', trackedRoute(async (req, res) => {
  *     summary: Remove specified DIDs from the queue
  *
  *     parameters:
+ *       - in: header
+ *         name: X-MDIP-Index-Epoch
+ *         required: false
+ *         schema:
+ *           type: string
+ *         description: Expected index epoch from index export. Old-epoch work is rejected after a database reset.
  *       - in: path
  *         name: registry
  *         required: true
@@ -1710,6 +1800,16 @@ v1router.get('/queue/:registry', trackedRoute(async (req, res) => {
  *           application/json:
  *             schema:
  *               type: boolean
+ *       409:
+ *         description: The expected index epoch changed. Refresh the index and discard old synchronization work.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   enum: [gatekeeper_index_epoch_changed]
  *       500:
  *         description: Internal Server Error.
  *         content:
@@ -1720,9 +1820,13 @@ v1router.get('/queue/:registry', trackedRoute(async (req, res) => {
 v1router.post('/queue/:registry/clear', trackedRoute(async (req, res) => {
     try {
         const eventsOrHashes = req.body;
-        const queue = await gatekeeper.clearQueue(req.params.registry, eventsOrHashes);
+        const queue = await gatekeeper.clearQueue(req.params.registry, eventsOrHashes, req.get('X-MDIP-Index-Epoch'));
         res.json(queue);
     } catch (error: any) {
+        if (error?.code === 'gatekeeper_index_epoch_changed') {
+            res.status(409).json({ error: error.code });
+            return;
+        }
         log.error({ error }, 'Request error');
         res.status(500).send(error.toString());
     }
@@ -1792,11 +1896,11 @@ v1router.get('/db/reset', trackedRoute(async (req, res) => {
  * @swagger
  * /db/verify:
  *   get:
- *     summary: Check all DIDs in the database
+ *     summary: Verify stored DID signatures and repair conclusively invalid histories
  *
  *     responses:
  *       200:
- *         description: Resolution and expiry results for all DIDs in the database.
+ *         description: Cryptographic audit and expiry-repair results. Missing dependencies or unsupported historical formats return an incomplete-audit error without deleting those histories.
  *         content:
  *           application/json:
  *             schema:
@@ -1807,13 +1911,13 @@ v1router.get('/db/reset', trackedRoute(async (req, res) => {
  *                   description: The total number of DIDs that were checked.
  *                 verified:
  *                   type: integer
- *                   description: The count of cached or successfully resolved DIDs retained.
+ *                   description: The count of successfully audited DIDs retained.
  *                 expired:
  *                   type: integer
  *                   description: The count of expired DIDs and their dependencies that were removed.
  *                 invalid:
  *                   type: integer
- *                   description: The count of DIDs that failed resolution and were removed.
+ *                   description: The count of histories with conclusively invalid signatures that were removed.
  *       500:
  *         description: Internal Server Error.
  *         content:
@@ -1836,9 +1940,17 @@ v1router.get('/db/verify', trackedRoute(async (req, res) => {
  *   post:
  *     summary: Process queued events
  *     description: >
- *       Iterates over all queued events, importing them if they are valid (adding or merging).
- *       Continues until no more new events can be processed. If `processEvents` is already running,
- *       it may return `{ busy: true }` to indicate that processing is in progress.
+ *       Processes one bounded page of queued events, importing them if they are valid (adding or merging).
+ *       Call again while `hasMore` is true. If `processEvents` is already running, it may return
+ *       `{ busy: true }` to indicate that processing is in progress.
+ *
+ *     parameters:
+ *       - in: header
+ *         name: X-MDIP-Index-Epoch
+ *         required: false
+ *         schema:
+ *           type: string
+ *         description: Expected index epoch from index export. Old-epoch work is rejected after a database reset.
  *
  *     responses:
  *       200:
@@ -1867,7 +1979,18 @@ v1router.get('/db/verify', trackedRoute(async (req, res) => {
  *                       description: Number of events that failed validation.
  *                     pending:
  *                       type: integer
- *                       description: Number of events still left in the queue after processing.
+ *                       description: Number of retained unresolved events after this page.
+ *                     hasMore:
+ *                       type: boolean
+ *                       description: True when another bounded processing page can run immediately.
+ *                     capacityDeferred:
+ *                       type: integer
+ *                       description: Number of staged events refused from retained pending capacity.
+ *                     capacityDeferredHashes:
+ *                       type: array
+ *                       description: Content-verified operation hashes for retryable capacity-refused events.
+ *                       items:
+ *                         type: string
  *                     acceptedHashes:
  *                       type: array
  *                       description: Lower-case signature hashes of events accepted during this processing run (added or merged).
@@ -1883,6 +2006,21 @@ v1router.get('/db/verify', trackedRoute(async (req, res) => {
  *                       description: Operations rejected during this processing run.
  *                       items:
  *                         type: object
+ *                     rejectedEvents:
+ *                       type: array
+ *                       description: Exact event envelopes rejected during this processing run, including registry and ordering metadata.
+ *                       items:
+ *                         type: object
+ *       409:
+ *         description: The expected index epoch changed. Refresh the index and discard old synchronization work.
+ *         content:
+ *           application/json:
+ *             schema:
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
+ *                   enum: [gatekeeper_index_epoch_changed]
  *       500:
  *         description: Internal Server Error.
  *         content:
@@ -1892,9 +2030,13 @@ v1router.get('/db/verify', trackedRoute(async (req, res) => {
  */
 v1router.post('/events/process', trackedRoute(async (req, res) => {
     try {
-        const response = await gatekeeper.processEvents();
+        const response = await gatekeeper.processEvents(req.get('X-MDIP-Index-Epoch'));
         res.json(response);
     } catch (error: any) {
+        if (error?.code === 'gatekeeper_index_epoch_changed') {
+            res.status(409).json({ error: error.code });
+            return;
+        }
         res.status(500).send(error.toString());
     }
 }));
@@ -2364,8 +2506,8 @@ app.use('/api', (req, res) => {
 });
 
 let shuttingDown = false;
-let statusTimer: ReturnType<typeof setInterval> | undefined;
 let gcTimer: ReturnType<typeof setTimeout> | undefined;
+let gcContinuation: ExpirationContinuation | undefined;
 let server: ReturnType<typeof app.listen> | undefined;
 let shutdownPromise: Promise<void> | undefined;
 let shutdownExitCode = 0;
@@ -2397,10 +2539,6 @@ function shutdown(exitCode = 0): Promise<void> {
     serverReady = false;
     shuttingDown = true;
 
-    if (statusTimer) {
-        clearInterval(statusTimer);
-        statusTimer = undefined;
-    }
     if (gcTimer) {
         clearTimeout(gcTimer);
         gcTimer = undefined;
@@ -2424,102 +2562,38 @@ function scheduleGc() {
 }
 
 async function gcLoop() {
+    const startedAt = Date.now();
     try {
-        const response = await gatekeeper.verifyDb();
-        log.info(`DID garbage collection: ${JSON.stringify(response)} waiting ${config.gcInterval} minutes...`);
-        await checkDids();
+        const response = await runExpirationCleanup(gatekeeper, () => shuttingDown, gcContinuation);
+        gcContinuation = response.continuation;
+        log.info({
+            examined: response.examined, expired: response.expired, deferred: response.deferred,
+            hasMore: response.hasMore, durationMs: Date.now() - startedAt,
+        }, `DID expiration cleanup complete, waiting ${config.gcInterval} minutes`);
     }
-    catch (error: any) {
-        log.error(`Error in DID garbage collection: ${error}`);
+    catch (err) {
+        // Durable agent jobs preserve partial cascades even if this pass must restart.
+        gcContinuation = undefined;
+        log.error({ err }, 'Error in DID expiration cleanup');
     }
-    scheduleGc();
-}
-
-let didCheck: CheckDIDsResult;
-
-async function checkDids() {
-    const startTimeMs = Date.now();
-    didCheck = await gatekeeper.checkDIDs();
-    const durationMs = Date.now() - startTimeMs;
-    log.debug({ durationMs }, 'checkDIDs');
+    finally {
+        scheduleGc();
+    }
 }
 
 async function getStatus() {
     return {
         uptimeSeconds: Math.round((Date.now() - startTime.getTime()) / 1000),
-        dids: didCheck,
+        eventsQueue: gatekeeper.getQueueStatus(),
         memoryUsage: process.memoryUsage()
     };
 }
 
-async function reportStatus() {
-    await checkDids();
-    const status = await getStatus();
-
-    log.info('Status -----------------------------');
-
-    log.info(`DID Database (${config.db}):`);
-    log.info(`  Total: ${status.dids.total}`);
-
-    if (status.dids.total > 0) {
-        log.info(`  By type:`);
-        log.info(`    Agents: ${status.dids.byType.agents}`);
-        log.info(`    Assets: ${status.dids.byType.assets}`);
-        log.info(`    Confirmed: ${status.dids.byType.confirmed}`);
-        log.info(`    Unconfirmed: ${status.dids.byType.unconfirmed}`);
-        log.info(`    Ephemeral: ${status.dids.byType.ephemeral}`);
-        log.info(`    Invalid: ${status.dids.byType.invalid}`);
-
-        log.info(`  By registry:`);
-        const registries = Object.keys(status.dids.byRegistry).sort();
-        for (let registry of registries) {
-            log.info(`    ${registry}: ${status.dids.byRegistry[registry]}`);
-        }
-
-        log.info(`  By version:`);
-        let count = 0;
-        for (let version of [1, 2, 3, 4, 5]) {
-            const num = status.dids.byVersion[version] || 0;
-            log.info(`    ${version}: ${num}`);
-            count += num;
-        }
-        log.info(`    6+: ${status.dids.total - count}`);
-    }
-
-    log.info(`Events Queue: ${status.dids.eventsQueue.length} pending`);
-
-    log.info(`Memory Usage Report:`);
-    log.info(`  RSS: ${formatBytes(status.memoryUsage.rss)} (Resident Set Size - total memory allocated for the process)`);
-    log.info(`  Heap Total: ${formatBytes(status.memoryUsage.heapTotal)} (Total heap allocated)`);
-    log.info(`  Heap Used: ${formatBytes(status.memoryUsage.heapUsed)} (Heap actually used)`);
-    log.info(`  External: ${formatBytes(status.memoryUsage.external)} (Memory used by C++ objects bound to JavaScript)`);
-    log.info(`  Array Buffers: ${formatBytes(status.memoryUsage.arrayBuffers)} (Memory used by ArrayBuffer and SharedArrayBuffer)`);
-
-    log.info(`Uptime: ${status.uptimeSeconds}s (${formatDuration(status.uptimeSeconds)})`);
-
-    log.info('------------------------------------');
-}
-
 async function main() {
-    log.info(`Starting KeychainMDIP Gatekeeper with a db (${config.db}) check...`);
-    await reportStatus();
+    log.info(`Starting KeychainMDIP Gatekeeper with db (${config.db})`);
 
     if (shuttingDown) {
         return;
-    }
-
-    if (config.statusInterval > 0) {
-        log.info(`Starting status update every ${config.statusInterval} minutes`);
-        statusTimer = setInterval(() => {
-            if (!shuttingDown) {
-                trackActiveWork(reportStatus()).catch((error: any) => {
-                    log.error({ error }, 'Error reporting status');
-                });
-            }
-        }, config.statusInterval * 60 * 1000);
-    }
-    else {
-        log.info(`Status update disabled`);
     }
 
     if (config.gcInterval > 0) {

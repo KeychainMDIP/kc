@@ -1,6 +1,5 @@
 import CipherNode from '@mdip/cipher/node';
 import { ProofOfWork } from '@mdip/cipher/types';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 
 const cipher = new CipherNode();
 
@@ -34,21 +33,11 @@ describe('addProofOfWork', () => {
     });
 
     it('should throw exception on difficulty out of range', async () => {
-        try {
-            cipher.addProofOfWork(mockObject, -1);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid difficulty: must be an integer between 0 and 256.');
-        }
+        expect(() => cipher.addProofOfWork(mockObject, -1))
+            .toThrow(expect.objectContaining({ message: 'Invalid difficulty: must be an integer between 0 and 256.' }));
 
-        try {
-            cipher.addProofOfWork(mockObject, 512);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid difficulty: must be an integer between 0 and 256.');
-        }
+        expect(() => cipher.addProofOfWork(mockObject, 512))
+            .toThrow(expect.objectContaining({ message: 'Invalid difficulty: must be an integer between 0 and 256.' }));
     });
 });
 

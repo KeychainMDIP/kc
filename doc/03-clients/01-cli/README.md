@@ -98,14 +98,14 @@ Commands:
   create-id [options] <name>               Create a new decentralized ID
   create-poll [options] <file>             Create a poll
   create-poll-template                     Create a poll template
-  create-response <challenge>              Create a response to a challenge
+  create-response [options] <challenge>    Create a response to a challenge
   create-schema [options] <file>           Create a schema from a file
   create-schema-template <schema>          Create a template from a schema
   create-wallet                            Create a new wallet (or show existing wallet)
   decrypt-did <did>                        Decrypt an encrypted message DID
   decrypt-json <did>                       Decrypt an encrypted JSON DID
-  encrypt-file <file> <did>                Encrypt a file for a DID
-  encrypt-message <message> <did>          Encrypt a message for a DID
+  encrypt-file [options] <file> <did>        Encrypt a file for a DID
+  encrypt-message [options] <message> <did>  Encrypt a message for a DID
   fix-wallet                               Remove invalid DIDs from the wallet
   get-asset <id>                           Get asset by name or DID
   get-credential <did>                     Get credential by DID
@@ -162,7 +162,7 @@ Commands:
   verify-file <file>                       Verify the signature in a JSON file
   verify-response <response>               Decrypt and validate a response to a challenge
   view-poll <poll>                         View poll details
-  vote-poll <poll> <vote> [spoil]          Vote in a poll
+  vote-poll [options] <poll> <vote> [spoil]  Vote in a poll
 ```
 
 </details>

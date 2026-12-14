@@ -21,7 +21,13 @@ export const SEARCH_SCHEMA_SQL = `
                 did TEXT NOT NULL UNIQUE,
                 prefix TEXT NOT NULL,
                 prefix_authoritative BOOLEAN NOT NULL,
-                is_agent BOOLEAN NOT NULL
+                is_agent BOOLEAN NOT NULL,
+                stats_type TEXT,
+                stats_registry TEXT,
+                stats_version TEXT,
+                stats_confirmed BOOLEAN NOT NULL,
+                stats_ephemeral BOOLEAN NOT NULL,
+                stats_invalid BOOLEAN NOT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_did_classifications_prefix
@@ -32,7 +38,8 @@ export const SEARCH_SCHEMA_SQL = `
 
             CREATE TABLE IF NOT EXISTS did_docs (
                 did TEXT PRIMARY KEY,
-                doc JSONB NOT NULL
+                doc JSONB NOT NULL,
+                search_text TEXT GENERATED ALWAYS AS (lower(doc::text)) STORED
             );
 
             CREATE TABLE IF NOT EXISTS blocks (

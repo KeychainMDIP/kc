@@ -28,8 +28,11 @@ import {
     SearchDocsOptions,
     SearchDocsResult,
     GatekeeperEvent,
+    SearchStatsOptions,
+    SearchStoredStatistics,
 } from '../types.js';
-import { getEventDisplayTime, stableStringify } from './db-utils.js';
+import { projectStatistics, summarizeStatistics, type StatisticsGroup } from '../statistics.js';
+import { getEventDisplayTime, stableStringify, RESET_SEARCH_SCHEMA_SQL } from './db-utils.js';
 import { deduplicateDIDPrefixReferences, extractIdentity, extractIdentityFields } from '../published-credentials.js';
 import {
     classifyDIDPrefix,
@@ -41,6 +44,7 @@ import {
 const DEFAULT_POSTGRES_CONNECTION_TIMEOUT_MS = 3_000;
 const DEFAULT_SEARCH_TIMEOUT_MS = 5_000;
 const INSERT_BATCH_SIZE = 500;
+const SEARCH_MATCH_PROBE_LIMIT = 1000;
 
 async function insertRows(
     client: PoolClient,
@@ -123,16 +127,18 @@ export default class Postgres implements DIDsDb {
 
     static async create<T extends DIDsDb>(
         this: new (url: string) => T,
-        url: string
+        url: string,
+        resetDb = false,
     ): Promise<T> {
         const db = new this(url);
         try {
-            await db.connect();
-            return db;
-        } catch (error) {
+            await db.connect(resetDb);
+        }
+        catch (error) {
             await db.disconnect().catch(() => {});
             throw error;
         }
+        return db;
     }
 
     constructor(url: string) {
@@ -143,7 +149,9 @@ export default class Postgres implements DIDsDb {
         );
     }
 
-    async connect(signal?: AbortSignal): Promise<void> {
+    async connect(signalOrReset?: AbortSignal | boolean, resetDb = false): Promise<void> {
+        let signal = typeof signalOrReset === 'boolean' ? undefined : signalOrReset;
+        resetDb = typeof signalOrReset === 'boolean' ? signalOrReset : resetDb;
         signal = signal ? AbortSignal.any([signal, this.closing.signal]) : this.closing.signal;
         signal.throwIfAborted();
         if (!this.pool) this.pool = this.createPool();
@@ -166,25 +174,28 @@ export default class Postgres implements DIDsDb {
                 [SEARCH_LOCK_NAMESPACE, SEARCH_SCHEMA_LOCK]);
             schemaLocked = true;
             await client.query('RESET lock_timeout');
-            const metadata = await client.query(`SELECT to_regclass('search_index_control') AS control,
-                EXISTS (SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
-                    WHERE n.nspname = current_schema() AND r.relname = ANY($1::text[])) AS projections_exist`,
-            [SEARCH_TABLES]);
-            if (metadata.rows[0].control) {
-                await this.control(client);
-            }
-            const result = await client.query(SEARCH_LAYOUT_SQL, [SEARCH_TABLES, SEARCH_VIEWS]);
-            const layout = result.rows[0].layout;
-            if (metadata.rows[0].control || metadata.rows[0].projections_exist
-                || layout.columns !== null || layout.constraints !== null || layout.views !== null) {
-                const hash = createHash('sha256').update(JSON.stringify(layout)).digest('hex');
-                if (hash !== SEARCH_LAYOUT_HASH) {
-                    throw new SearchUnavailableError('Unsupported existing Search schema. Rebuild the Search database before upgrading');
+            if (!resetDb) {
+                const metadata = await client.query(`SELECT to_regclass('search_index_control') AS control,
+                    EXISTS (SELECT 1 FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
+                        WHERE n.nspname = current_schema() AND r.relname = ANY($1::text[])) AS projections_exist`,
+                [SEARCH_TABLES]);
+                if (metadata.rows[0].control) {
+                    await this.control(client);
+                }
+                const result = await client.query(SEARCH_LAYOUT_SQL, [SEARCH_TABLES, SEARCH_VIEWS]);
+                const layout = result.rows[0].layout;
+                if (metadata.rows[0].control || metadata.rows[0].projections_exist
+                    || layout.columns !== null || layout.constraints !== null || layout.views !== null) {
+                    const hash = createHash('sha256').update(JSON.stringify(layout)).digest('hex');
+                    if (hash !== SEARCH_LAYOUT_HASH) {
+                        throw new SearchUnavailableError('Unsupported existing Search schema. Rebuild the Search database before upgrading');
+                    }
                 }
             }
             signal?.throwIfAborted();
             transaction = true;
             await client.query('BEGIN');
+            if (resetDb) await client.query(RESET_SEARCH_SCHEMA_SQL);
             await client.query(SEARCH_SCHEMA_SQL);
             await client.query('CREATE EXTENSION IF NOT EXISTS pg_trgm');
             await client.query(`CREATE TABLE IF NOT EXISTS search_index_control (
@@ -377,12 +388,18 @@ export default class Postgres implements DIDsDb {
                         AND i.indnkeyatts = 1
                         AND i.indnatts = 1
                         AND i.indpred IS NULL
-                        AND pg_get_expr(i.indexprs, i.indrelid) = '(doc)::text', FALSE)
+                        AND i.indexprs IS NULL
+                        AND i.indkey[0] = (
+                            SELECT attnum FROM pg_attribute
+                            WHERE attrelid = to_regclass($2)
+                                AND attname = 'search_text' AND NOT attisdropped
+                        ), FALSE)
                         AS "matchesDefinition",
                     EXISTS (
                         SELECT 1 FROM pg_stats stats
                         WHERE stats.schemaname = idx_ns.nspname
-                            AND stats.tablename = idx.relname
+                            AND stats.tablename = $2
+                            AND stats.attname = 'search_text'
                     ) AS "hasStatistics"
              FROM pg_class idx
              LEFT JOIN pg_namespace idx_ns ON idx_ns.oid = idx.relnamespace
@@ -390,12 +407,12 @@ export default class Postgres implements DIDsDb {
              LEFT JOIN pg_am am ON am.oid = idx.relam
              LEFT JOIN pg_opclass opc ON opc.oid = i.indclass[0]
              WHERE idx.oid = to_regclass($1)`,
-            ['idx_did_docs_doc_trgm', 'did_docs']
+            ['idx_did_docs_search_text_trgm', 'did_docs']
         );
         const existing = indexStatus.rows[0];
 
         if (existing && !existing.isIndex) {
-            throw new Error('Database object idx_did_docs_doc_trgm exists but is not an index');
+            throw new Error('Database object idx_did_docs_search_text_trgm exists but is not an index');
         }
 
         if (existing?.usable && existing.matchesDefinition) {
@@ -406,12 +423,12 @@ export default class Postgres implements DIDsDb {
         }
 
         if (existing) {
-            await client.query('DROP INDEX CONCURRENTLY IF EXISTS idx_did_docs_doc_trgm');
+            await client.query('DROP INDEX CONCURRENTLY IF EXISTS idx_did_docs_search_text_trgm');
         }
 
         await client.query(`
-            CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_did_docs_doc_trgm
-                ON did_docs USING gin ((doc::text) gin_trgm_ops)
+            CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_did_docs_search_text_trgm
+                ON did_docs USING gin (search_text gin_trgm_ops)
         `);
         await client.query('ANALYZE did_docs');
     }
@@ -584,44 +601,35 @@ export default class Postgres implements DIDsDb {
                 );
                 const previousDid = previousClassification?.rows?.[0]?.did;
                 if (previousDid && previousDid !== record.did) {
-                    await client.query('DELETE FROM did_events WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM did_docs WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM published_credentials WHERE holder_did = $1', [previousDid]);
-                    await client.query('DELETE FROM identity_schemas WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM identity_fields WHERE did = $1', [previousDid]);
-                    await client.query('DELETE FROM did_prefix_references WHERE source_did = $1', [previousDid]);
-                    await client.query('DELETE FROM challenge_receipts WHERE receipt_did = $1', [previousDid]);
-                    await client.query('DELETE FROM did_classifications WHERE suffix = $1', [suffix]);
+                    await this.deleteDIDProjectionInTx(previousDid, suffix);
                 }
 
-                const changed = eventChanges.get(record.did) === true;
+                const changed = !previousDid || previousDid !== record.did || eventChanges.get(record.did) === true;
 
                 if (!changed && !record.removed) {
                     continue;
                 }
 
                 result.changedDids.push(record.did);
-                await client.query('DELETE FROM did_events WHERE did = $1', [record.did]);
 
                 if (record.removed) {
-                    await client.query('DELETE FROM did_docs WHERE did = $1', [record.did]);
-                    await client.query('DELETE FROM published_credentials WHERE holder_did = $1', [record.did]);
-                    await client.query('DELETE FROM identity_schemas WHERE did = $1', [record.did]);
-                    await client.query('DELETE FROM identity_fields WHERE did = $1', [record.did]);
-                    await client.query('DELETE FROM did_prefix_references WHERE source_did = $1', [record.did]);
-                    await client.query('DELETE FROM challenge_receipts WHERE receipt_did = $1', [record.did]);
-                    await client.query('DELETE FROM did_classifications WHERE suffix = $1', [suffix]);
+                    await this.deleteDIDProjectionInTx(record.did, suffix);
                     result.removedDids += 1;
                     continue;
                 }
 
+                await client.query('DELETE FROM did_events WHERE did = $1', [record.did]);
+
                 const classification = classifyDIDPrefix(record.events);
+                const statistics = projectStatistics(record.doc);
                 classificationRows.push([
                     suffix,
                     record.did,
                     classification.prefix,
                     classification.authoritative,
                     isAgentDID(record.events),
+                    statistics.type, statistics.registry, statistics.version,
+                    statistics.confirmed, statistics.ephemeral, statistics.invalid,
                 ]);
 
                 for (const [index, event] of record.events.entries()) {
@@ -705,14 +713,21 @@ export default class Postgres implements DIDsDb {
             );
             await insertRows(
                 client,
-                'INSERT INTO did_classifications (suffix, did, prefix, prefix_authoritative, is_agent)',
+                `INSERT INTO did_classifications (suffix, did, prefix, prefix_authoritative, is_agent,
+                    stats_type, stats_registry, stats_version, stats_confirmed, stats_ephemeral, stats_invalid)`,
                 classificationRows,
                 [],
                 ` ON CONFLICT (suffix) DO UPDATE SET
                     did = EXCLUDED.did,
                     prefix = EXCLUDED.prefix,
                     prefix_authoritative = EXCLUDED.prefix_authoritative,
-                    is_agent = EXCLUDED.is_agent`
+                    is_agent = EXCLUDED.is_agent,
+                    stats_type = EXCLUDED.stats_type,
+                    stats_registry = EXCLUDED.stats_registry,
+                    stats_version = EXCLUDED.stats_version,
+                    stats_confirmed = EXCLUDED.stats_confirmed,
+                    stats_ephemeral = EXCLUDED.stats_ephemeral,
+                    stats_invalid = EXCLUDED.stats_invalid`
             );
             await insertRows(
                 client,
@@ -796,6 +811,36 @@ export default class Postgres implements DIDsDb {
             );
 
             return result;
+        });
+    }
+
+    private async deleteDIDProjectionInTx(did: string, suffix: string): Promise<void> {
+        const client = this.getPool();
+        await client.query('DELETE FROM did_events WHERE did = $1', [did]);
+        await client.query('DELETE FROM did_docs WHERE did = $1', [did]);
+        await client.query('DELETE FROM published_credentials WHERE holder_did = $1', [did]);
+        await client.query('DELETE FROM identity_schemas WHERE did = $1', [did]);
+        await client.query('DELETE FROM identity_fields WHERE did = $1', [did]);
+        await client.query('DELETE FROM did_prefix_references WHERE source_did = $1', [did]);
+        await client.query('DELETE FROM challenge_receipts WHERE receipt_did = $1', [did]);
+        await client.query('DELETE FROM did_classifications WHERE suffix = $1', [suffix]);
+    }
+
+    async getStats(options: SearchStatsOptions = {}): Promise<SearchStoredStatistics> {
+        return this.withRead(async () => {
+            const client = this.getPool();
+            const groups = await client.query<StatisticsGroup>(`
+                SELECT dc.stats_type AS type, dc.stats_registry AS registry, dc.stats_version AS version,
+                       dc.stats_confirmed AS confirmed, dc.stats_ephemeral AS ephemeral,
+                       dc.stats_invalid AS invalid, COUNT(*) AS count,
+                       ($1::text IS NULL OR effective.prefix = $1 OR ($2 AND effective.prefix_ambiguous)) AS "inScope"
+                FROM did_classifications dc
+                JOIN did_classifications_effective effective ON effective.suffix = dc.suffix
+                GROUP BY dc.stats_type, dc.stats_registry, dc.stats_version,
+                         dc.stats_confirmed, dc.stats_ephemeral, dc.stats_invalid, "inScope"`,
+            [options.didPrefix || null, options.includeAmbiguous ?? false]);
+            const state = await client.query<{ key: string; value: string }>('SELECT key, value FROM sync_state');
+            return summarizeStatistics(groups.rows, Object.fromEntries(state.rows.map(row => [row.key, row.value])));
         });
     }
 
@@ -1369,20 +1414,47 @@ export default class Postgres implements DIDsDb {
             }
             params.push(limit + 1);
 
+            const scopeFilter = filters.length ? `AND ${filters.join(' AND ')}` : '';
+            const sortKey = didPrefix ? 'dc.suffix COLLATE "C"'
+                : '(dc.prefix || \':\' || dc.suffix) COLLATE "C"';
+            const projection = `dc.prefix || ':' || dc.suffix AS did,
+                                dc.prefix_ambiguous AS "prefixAmbiguous"`;
+
             const client = this.getPool();
             await client.query(`SET LOCAL statement_timeout = '${this.searchTimeoutMs}ms'`);
             const result = await client.query<DidRow & { prefixAmbiguous: boolean }>(
                 `WITH matches AS MATERIALIZED (
                     SELECT did
                     FROM did_docs
-                    WHERE doc::text LIKE '%' || $1 || '%' ESCAPE '!'
+                    WHERE search_text LIKE '%' || lower($1) || '%' ESCAPE '!'
+                    LIMIT ${SEARCH_MATCH_PROBE_LIMIT + 1}
+                 ), candidates AS MATERIALIZED (
+                    SELECT dc.did AS stored_did, ${projection}, ${sortKey} AS sort_key
+                    FROM did_classifications_effective dc
+                    WHERE (SELECT COUNT(*) > ${SEARCH_MATCH_PROBE_LIMIT} FROM matches)
+                        ${scopeFilter}
+                    ORDER BY sort_key
                  )
-                 SELECT dc.prefix || ':' || dc.suffix AS did,
-                        dc.prefix_ambiguous AS "prefixAmbiguous"
-                 FROM matches m
-                 JOIN did_classifications_effective dc ON dc.did = m.did
-                 ${filters.length ? `WHERE ${filters.join(' AND ')}` : ''}
-                 ORDER BY ${didPrefix ? 'dc.suffix' : `(dc.prefix || ':' || dc.suffix)`} COLLATE "C"
+                 SELECT page.did, page."prefixAmbiguous" FROM (
+                    (SELECT ${projection}, ${sortKey} AS sort_key
+                     FROM matches m
+                     JOIN did_classifications_effective dc ON dc.did = m.did
+                     WHERE (SELECT COUNT(*) BETWEEN 1 AND ${SEARCH_MATCH_PROBE_LIMIT} FROM matches)
+                        ${scopeFilter}
+                     ORDER BY sort_key LIMIT $${params.length})
+                    UNION ALL
+                    (SELECT c.did, c."prefixAmbiguous", c.sort_key
+                     FROM candidates c
+                     CROSS JOIN LATERAL (
+                        SELECT 1 FROM did_docs d
+                        WHERE d.did = c.stored_did
+                            AND d.search_text LIKE '%' || lower($1) || '%' ESCAPE '!'
+                        -- Keep text checks after the ordered scan so the page limit can stop early.
+                        OFFSET 0
+                     ) matched
+                     ORDER BY c.sort_key LIMIT $${params.length})
+                 ) page
+                 ORDER BY page.sort_key
                  LIMIT $${params.length}`,
                 params
             );

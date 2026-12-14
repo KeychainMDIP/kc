@@ -2,7 +2,6 @@ import Gatekeeper from '@mdip/gatekeeper';
 import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { mockSchema } from './helper.ts';
 import { createTestKeymaster } from './testUtils.ts';
@@ -86,45 +85,25 @@ describe('createChallenge', () => {
     it('should throw an exception if challenge spec is invalid', async () => {
         await keymaster.createId('Alice');
 
-        try {
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.createChallenge(null))
+            .rejects.toHaveProperty('message', 'Invalid parameter: challenge');
+
+        await expect(keymaster.createChallenge([]))
+            .rejects.toHaveProperty('message', 'Invalid parameter: challenge');
+
+        await expect(keymaster.createChallenge({
             // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.createChallenge(null);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: challenge');
-        }
-
-        try {
-            await keymaster.createChallenge([]);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: challenge');
-        }
-
-        try {
-            await keymaster.createChallenge({
-                // @ts-expect-error Testing invalid usage, invalid arg
-                credentials: 123
-            });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: challenge.credentials');
-        }
+            credentials: 123
+        }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: challenge.credentials');
     });
 
     it('should throw an exception if validUntil is not a valid date', async () => {
         await keymaster.createId('Alice');
 
-        try {
-            const validUntil = 'mockDate';
-            await keymaster.createChallenge({}, { validUntil });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: options.validUntil');
-        }
+        const validUntil = 'mockDate';
+        await expect(keymaster.createChallenge({}, { validUntil }))
+            .rejects.toHaveProperty('message', 'Invalid parameter: options.validUntil');
     });
 });

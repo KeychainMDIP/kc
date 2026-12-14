@@ -4,7 +4,6 @@ import Keymaster from '@mdip/keymaster';
 import { EncryptedMessage } from '@mdip/keymaster/types';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { createTestKeymaster } from './testUtils.ts';
 
@@ -154,12 +153,8 @@ describe('decryptMessage', () => {
     it('should throw an exception on invalid DID', async () => {
         const name = await keymaster.createId("Alice");
 
-        try {
-            await keymaster.decryptMessage(name);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toContain('did not encrypted');
-        }
+        await expect(keymaster.decryptMessage(name))
+            .rejects.toHaveProperty('message', expect.stringContaining('did not encrypted'));
     });
 
     it('should reject a revoked encrypted asset', async () => {
@@ -217,24 +212,15 @@ describe('addSignature', () => {
     });
 
     it('should throw an exception if no ID selected', async () => {
-        try {
-            await keymaster.addSignature(mockJson);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: No current ID');
-        }
+        await expect(keymaster.addSignature(mockJson))
+            .rejects.toHaveProperty('message', 'Keymaster: No current ID');
     });
 
     it('should throw an exception if null parameter', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.addSignature();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: obj');
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.addSignature()).rejects.toHaveProperty('message', 'Invalid parameter: obj');
     });
 
     it('should throw when the signing keypair is unavailable', async () => {

@@ -8,7 +8,8 @@
     "packages/*"
   ],
   "scripts": {
-    "test": "node --experimental-vm-modules node_modules/.bin/jest --runInBand --verbose --coverage",
+    "test": "node --experimental-vm-modules node_modules/.bin/jest --maxWorkers=2",
+    "test:coverage": "node --experimental-vm-modules node_modules/.bin/jest --maxWorkers=2 --coverage",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "generate-openapi": "node swaggerConf.js",
     "lint": "eslint eslint.config.mjs jest.config.js swaggerConf.js apps demo packages scripts services tests",
@@ -22,9 +23,6 @@
     "uuid": "^13.0.0"
   },
   "devDependencies": {
-    "@babel/plugin-proposal-private-property-in-object": "^7.21.11",
-    "@commitlint/cli": "^20.4.3",
-    "@commitlint/config-conventional": "^20.4.3",
     "@eslint/js": "^9.39.3",
     "@types/async": "^3.2.25",
     "@types/b4a": "^1.6.5",
@@ -34,6 +32,7 @@
     "@types/jest": "^30.0.0",
     "@types/mock-fs": "^4.13.4",
     "@types/node": "^25.3.5",
+    "ajv": "^8.18.0",
     "async": "^3.2.6",
     "b4a": "^1.8.1",
     "eslint": "^9.39.3",

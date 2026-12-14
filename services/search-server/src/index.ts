@@ -1,3 +1,4 @@
+import { createWhitelistBlockList, isRateLimitWhitelistedRequest } from '@mdip/common/rate-limit';
 import express from "express";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
@@ -14,20 +15,26 @@ import { childLogger } from "@mdip/common/logger";
 import config from "./config.js";
 import { findDIDReadTarget } from './did-aliases.js';
 import {
-    createWhitelistBlockList,
     getSearchStatus,
-    isRateLimitWhitelistedRequest,
     parseIdentityListOptions,
     parseNonNegativeInteger,
     parseOptionalBoolean,
     parseOptionalPositiveInteger,
     rateLimitWindowUnits,
+    resolveRequestDidPrefix,
     shouldSkipRateLimitPath,
 } from "./index-helpers.js";
-import { isNetworkMetricsScopeCurrent, parseSnapshotDate } from './network-metrics.js';
+import {
+    isNetworkMetricsScopeCurrent,
+    isScopedSnapshotDay,
+    parseSnapshotDate,
+    projectSnapshotToPrefix,
+    withoutSchemaPrefixCounts,
+} from './network-metrics.js';
 import { readDatabase } from './db/db-utils.js';
 import { SearchUnavailableError } from './db/coordination.js';
 import { runService, type Shutdown } from './lifecycle.js';
+import { sampleGatekeeperStatus } from './statistics.js';
 
 const log = childLogger({ service: 'search-server' });
 const SHUTDOWN_TIMEOUT_MS = 10_000;
@@ -78,7 +85,24 @@ async function cleanup(): Promise<void> {
     }
 }
 
-async function main(shutdown: Shutdown) {
+function createDatabase(): DIDsDb {
+    log.info(`Search Server persisting to ${config.db}`);
+
+    if (config.db === 'sqlite') {
+        return new DIDsSQLite();
+    }
+    if (config.db === 'postgres') {
+        return new DIDsPostgres(config.postgresURL);
+    }
+    return new DIDsDbMemory();
+}
+
+async function invalidResetArguments(shutdown: Shutdown): Promise<void> {
+    log.error('Usage: node dist/index.js [--reset-db]');
+    await shutdown(1);
+}
+
+async function main(shutdown: Shutdown, resetDb = config.resetDb) {
     const app = express();
     const v1router = express.Router();
     let initialized = false;
@@ -86,7 +110,7 @@ async function main(shutdown: Shutdown) {
         if (!initialized) return res.status(503).json({ ready: false, error: 'Search Server is initializing' });
         next();
     });
-    const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist);
+    const whitelistBlockList = createWhitelistBlockList(config.rateLimitWhitelist, log);
     const rateLimitWindowMs = config.rateLimitWindowValue * rateLimitWindowUnits[config.rateLimitWindowUnit];
 
     app.disable('x-powered-by');
@@ -137,16 +161,10 @@ async function main(shutdown: Shutdown) {
     app.use(cors(corsOptions));
     app.use(express.json({ limit: config.jsonLimit }));
 
-    let didDb: DIDsDb;
-    log.info(`Search Server persisting to ${config.db}`);
-
-    if (config.db === 'sqlite') {
-        didDb = new DIDsSQLite();
-    } else if (config.db === 'postgres') {
-        didDb = new DIDsPostgres(config.postgresURL);
-    } else {
-        didDb = new DIDsDbMemory();
+    if (resetDb) {
+        log.warn('Search Server database reset is enabled. Rebuilding the database before indexing.');
     }
+    const didDb = createDatabase();
     activeDb = didDb;
 
     const gatekeeper = new GatekeeperClient();
@@ -176,17 +194,44 @@ async function main(shutdown: Shutdown) {
     });
 
     v1router.get('/status', async (req, res) => {
-        try {
-            res.json(await getSearchStatus(didDb, config.db));
-        } catch (error: any) {
-            log.error({ err: error }, 'Status error');
-            res.status(error instanceof SearchUnavailableError ? 503 : 500).send({ error: error.toString() });
+        const parsed = parseOptionalBoolean(req.query.includeAmbiguous);
+        if (req.query.includeAmbiguous !== undefined && parsed === undefined) {
+            res.status(400).json({ error: 'Invalid includeAmbiguous' });
+            return;
         }
+        try {
+            const includeAmbiguous = parsed ?? false;
+            const status = await getSearchStatus(didDb, config.db, { didPrefix: config.didPrefix, includeAmbiguous });
+            const operational = await sampleGatekeeperStatus(gatekeeper, dependencyRequests.signal);
+            res.json({
+                ...status,
+                scope: { didPrefix: config.didPrefix || null, includeAmbiguous },
+                gatekeeper: operational,
+            });
+        }
+        catch (error) {
+            log.error({ err: error }, 'Status error');
+            res.status(error instanceof SearchUnavailableError ? 503 : 500).json({ error: String(error) });
+        }
+    });
+
+    v1router.use((req, res, next) => {
+        try {
+            res.locals.didPrefix = resolveRequestDidPrefix(
+                req.query.didPrefix,
+                config.didPrefix,
+                config.allowedDidPrefixes
+            );
+        }
+        catch (error: any) {
+            return res.status(400).json({ error: error.message ?? String(error) });
+        }
+        next();
     });
 
     v1router.get("/did/:did/events", async (req, res) => {
         try {
-            const target = await findDIDReadTarget(didDb, req.params.did, config.didPrefix);
+            const target = await findDIDReadTarget(didDb, req.params.did, res.locals.didPrefix);
             res.json(target.events);
         } catch (error) {
             log.error({ err: error }, 'Get DID events error');
@@ -210,7 +255,7 @@ async function main(shutdown: Shutdown) {
                 const { storedDid, resolutionDid, events, scopeRejected } = await findDIDReadTarget(
                     didDb,
                     did,
-                    config.didPrefix
+                    res.locals.didPrefix
                 );
 
                 if (events.length === 0) {
@@ -265,7 +310,7 @@ async function main(shutdown: Shutdown) {
             const offset = parseNonNegativeInteger(req.query.offset, 0);
 
             const result = await didDb.listEvents({
-                didPrefix: config.didPrefix,
+                didPrefix: res.locals.didPrefix,
                 includeAmbiguous,
                 registry,
                 updatedAfter,
@@ -307,7 +352,7 @@ async function main(shutdown: Shutdown) {
             }
 
             return res.json(await didDb.searchDocs(q, {
-                didPrefix: config.didPrefix,
+                didPrefix: res.locals.didPrefix,
                 includeAmbiguous: parseOptionalBoolean(req.query.includeAmbiguous),
                 limit: rawLimit === undefined ? DEFAULT_SEARCH_LIMIT : Number(rawLimit),
                 cursor,
@@ -331,7 +376,7 @@ async function main(shutdown: Shutdown) {
 
             const dids = await didDb.queryDocs(
                 where,
-                config.didPrefix,
+                res.locals.didPrefix,
                 parseOptionalBoolean(req.query.includeAmbiguous)
             );
             return res.json(dids);
@@ -353,7 +398,7 @@ async function main(shutdown: Shutdown) {
         try {
             return res.json(await didDb.listIdentities({
                 ...options,
-                didPrefix: config.didPrefix,
+                didPrefix: res.locals.didPrefix,
                 includeAmbiguous: parseOptionalBoolean(req.query.includeAmbiguous),
             }));
         }
@@ -372,7 +417,7 @@ async function main(shutdown: Shutdown) {
             }
 
             const schemas = await didDb.getPublishedCredentialCountsBySchema(
-                config.didPrefix,
+                res.locals.didPrefix,
                 parseOptionalBoolean(req.query.includeAmbiguous)
             );
             return res.json({ schemas });
@@ -390,6 +435,12 @@ async function main(shutdown: Shutdown) {
             if (!date) {
                 return res.status(400).json({ error: 'date must be a valid, non-future UTC date in YYYY-MM-DD format' });
             }
+            // A scoped build holds only its own network, so no other prefix can
+            // ever be served: reject before storage state can answer 404 or 503.
+            const requestedPrefix: string | undefined = res.locals.didPrefix;
+            if (requestedPrefix !== config.didPrefix && config.didPrefix !== undefined) {
+                return res.status(400).json({ error: `Network metrics are scoped to ${config.didPrefix}` });
+            }
             const result = await readDatabase(didDb, async () => {
                 const storedDidPrefix = await didDb.loadSyncState(INDEX_SYNC_STATE_KEYS.metricsDidPrefix);
                 if (!isNetworkMetricsScopeCurrent(storedDidPrefix, config.didPrefix)) {
@@ -401,7 +452,18 @@ async function main(shutdown: Shutdown) {
                     return { status: 404, body: { error: 'Snapshot not found' } };
                 }
 
-                return { status: 200, body: select(snapshot) };
+                if (requestedPrefix === config.didPrefix) {
+                    return { status: 200, body: select(withoutSchemaPrefixCounts(snapshot)) };
+                }
+
+                const projected = projectSnapshotToPrefix(snapshot, requestedPrefix!);
+                if (!projected) {
+                    return { status: 503, body: { error: 'Network metrics are rebuilding for the requested DID prefix' } };
+                }
+                if (!isScopedSnapshotDay(projected)) {
+                    return { status: 404, body: { error: 'Snapshot not found' } };
+                }
+                return { status: 200, body: select(projected) };
             });
             return res.status(result.status).json(result.body);
         }
@@ -445,7 +507,7 @@ async function main(shutdown: Shutdown) {
             const limit = Math.min(parseNonNegativeInteger(req.query.limit, 50), 500);
             const offset = parseNonNegativeInteger(req.query.offset, 0);
             const result = await didDb.listPublishedCredentials({
-                didPrefix: config.didPrefix,
+                didPrefix: res.locals.didPrefix,
                 includeAmbiguous,
                 credentialDid,
                 schemaDid,
@@ -476,7 +538,7 @@ async function main(shutdown: Shutdown) {
             const limit = parseNonNegativeInteger(req.query.limit, 50);
             const offset = parseNonNegativeInteger(req.query.offset, 0);
             const result = await didDb.listChallengeReceipts({
-                didPrefix: config.didPrefix,
+                didPrefix: res.locals.didPrefix,
                 includeAmbiguous,
                 receiptDid,
                 attesterDid,
@@ -511,7 +573,7 @@ async function main(shutdown: Shutdown) {
             const limit = parseNonNegativeInteger(req.query.limit, 50);
             const offset = parseNonNegativeInteger(req.query.offset, 0);
             const result = await didDb.getChallengeReceiptUsage({
-                didPrefix: config.didPrefix,
+                didPrefix: res.locals.didPrefix,
                 includeAmbiguous,
                 attesterDid,
                 schemaDid,
@@ -556,8 +618,8 @@ async function main(shutdown: Shutdown) {
     });
 
     initialization = config.db === 'postgres'
-        ? (didDb as DIDsPostgres).connect(dependencyRequests.signal)
-        : didDb.connect();
+        ? (didDb as DIDsPostgres).connect(dependencyRequests.signal, resetDb)
+        : didDb.connect(resetDb);
     await initialization;
     if (dependencyRequests.signal.aborted) return;
     initialized = true;
@@ -572,8 +634,15 @@ async function main(shutdown: Shutdown) {
     });
 }
 
+const applicationArgs = process.argv.slice(2);
+const resetArgumentCount = applicationArgs.filter(arg => arg === '--reset-db').length;
+const validResetArgument = resetArgumentCount === 1 && applicationArgs.length === 1;
+const start = resetArgumentCount > 0 && !validResetArgument
+    ? invalidResetArguments
+    : (shutdown: Shutdown) => main(shutdown, config.resetDb || validResetArgument);
+
 runService({
-    start: main,
+    start,
     cleanup,
     log,
     timeoutMs: SHUTDOWN_TIMEOUT_MS,

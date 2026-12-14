@@ -7,7 +7,7 @@ import {
 } from '@mdip/keymaster/types';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
-import { ExpectedExceptionError, UnknownIDError, InvalidParameterError } from '@mdip/common/errors';
+import { UnknownIDError, InvalidParameterError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { createTestKeymaster } from './testUtils.ts';
 import { jest } from '@jest/globals';
@@ -70,19 +70,9 @@ describe('getGroupVault', () => {
     it('should throw an exception on get invalid groupVault', async () => {
         const bob = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.getGroupVault('bogus');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.getGroupVault('bogus')).rejects.toHaveProperty('type', UnknownIDError.type);
 
-        try {
-            await keymaster.getGroupVault(bob);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(InvalidParameterError.type);
-        }
+        await expect(keymaster.getGroupVault(bob)).rejects.toHaveProperty('type', InvalidParameterError.type);
     });
 });
 
@@ -156,34 +146,20 @@ describe('addGroupVaultMember', () => {
 
         await keymaster.createId('Alice');
 
-        try {
-            await keymaster.addGroupVaultMember(did, 'Bob');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.message).toBe('Keymaster: Only vault owner can modify the vault');
-        }
+        await expect(keymaster.addGroupVaultMember(did, 'Bob'))
+            .rejects.toHaveProperty('message', 'Keymaster: Only vault owner can modify the vault');
     });
 
     it('should throw an exception on invalid member', async () => {
         await keymaster.createId('Bob');
         const did = await keymaster.createGroupVault();
 
-        try {
-            await keymaster.addGroupVaultMember(did, 'bogus');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.addGroupVaultMember(did, 'bogus'))
+            .rejects.toHaveProperty('type', UnknownIDError.type);
 
-        try {
-            const asset = await keymaster.createAsset({ name: 'mockAnchor' });
-            await keymaster.addGroupVaultMember(did, asset);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line
-            expect(error.detail).toBe('Document is not an agent');
-        }
+        const asset = await keymaster.createAsset({ name: 'mockAnchor' });
+        await expect(keymaster.addGroupVaultMember(did, asset))
+            .rejects.toHaveProperty('detail', 'Document is not an agent');
     });
 });
 
@@ -239,32 +215,20 @@ describe('removeGroupVaultMember', () => {
 
         await keymaster.createId('Alice');
 
-        try {
-            await keymaster.removeGroupVaultMember(did, 'Bob');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: Only vault owner can modify the vault');
-        }
+        await expect(keymaster.removeGroupVaultMember(did, 'Bob'))
+            .rejects.toHaveProperty('message', 'Keymaster: Only vault owner can modify the vault');
     });
 
     it('should throw an exception on invalid member', async () => {
         await keymaster.createId('Bob');
         const did = await keymaster.createGroupVault();
 
-        try {
-            await keymaster.removeGroupVaultMember(did, 'bogus');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.removeGroupVaultMember(did, 'bogus'))
+            .rejects.toHaveProperty('type', UnknownIDError.type);
 
-        try {
-            const asset = await keymaster.createAsset({ name: 'mockAnchor' });
-            await keymaster.removeGroupVaultMember(did, asset);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.detail).toBe('Document is not an agent');
-        }
+        const asset = await keymaster.createAsset({ name: 'mockAnchor' });
+        await expect(keymaster.removeGroupVaultMember(did, asset))
+            .rejects.toHaveProperty('detail', 'Document is not an agent');
     });
 });
 
@@ -426,15 +390,11 @@ describe('listGroupVaultMembers', () => {
         const ok = await keymaster.addGroupVaultMember(did, alice);
         expect(ok).toBe(true);
 
-        try {
-            const groupVault = await keymaster.getGroupVault(did);
-            groupVault.version = 999; // Simulate unsupported version
-            await keymaster.updateAsset(did, { groupVault });
-            await keymaster.listGroupVaultMembers(did);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: Unsupported group vault version');
-        }
+        const groupVault = await keymaster.getGroupVault(did);
+        groupVault.version = 999; // Simulate unsupported version
+        await keymaster.updateAsset(did, { groupVault });
+        await expect(keymaster.listGroupVaultMembers(did))
+            .rejects.toHaveProperty('message', 'Keymaster: Unsupported group vault version');
     });
 });
 
@@ -519,12 +479,8 @@ describe('addGroupVaultItem', () => {
 
         await keymaster.createId('Alice');
 
-        try {
-            await keymaster.addGroupVaultItem(did, 'item1', mockDocument);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: Only vault owner can modify the vault');
-        }
+        await expect(keymaster.addGroupVaultItem(did, 'item1', mockDocument))
+            .rejects.toHaveProperty('message', 'Keymaster: Only vault owner can modify the vault');
     });
 
     it('should not add an item with an empty name', async () => {
@@ -532,29 +488,14 @@ describe('addGroupVaultItem', () => {
         const did = await keymaster.createGroupVault();
         const expectedError = 'Invalid parameter: name must be a non-empty string';
 
-        try {
-            await keymaster.addGroupVaultItem(did, '', mockDocument);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.addGroupVaultItem(did, '', mockDocument))
+            .rejects.toHaveProperty('message', expectedError);
 
-        try {
-            await keymaster.addGroupVaultItem(did, '    ', mockDocument);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.addGroupVaultItem(did, '    ', mockDocument))
+            .rejects.toHaveProperty('message', expectedError);
 
-        try {
-            await keymaster.addGroupVaultItem(did, "\t\r\n", mockDocument);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.addGroupVaultItem(did, "\t\r\n", mockDocument))
+            .rejects.toHaveProperty('message', expectedError);
     });
 });
 
@@ -589,12 +530,8 @@ describe('removeGroupVaultItem', () => {
 
         await keymaster.createId('Alice');
 
-        try {
-            await keymaster.removeGroupVaultItem(did, 'item1');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: Only vault owner can modify the vault');
-        }
+        await expect(keymaster.removeGroupVaultItem(did, 'item1'))
+            .rejects.toHaveProperty('message', 'Keymaster: Only vault owner can modify the vault');
     });
 });
 

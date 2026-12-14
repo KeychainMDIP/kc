@@ -24,8 +24,11 @@ import {
     SearchDocsOptions,
     SearchDocsResult,
     GatekeeperEvent,
+    SearchStatsOptions,
+    SearchStoredStatistics,
 } from "../types.js";
-import { getEventDisplayTime, stableStringify } from './db-utils.js';
+import { projectStatistics, summarizeStatistics, type StatisticsGroup } from '../statistics.js';
+import { getEventDisplayTime, stableStringify, RESET_SEARCH_SCHEMA_SQL } from './db-utils.js';
 import { deduplicateDIDPrefixReferences, extractIdentity, extractIdentityFields } from '../published-credentials.js';
 import {
     AMBIGUOUS_DID_PREFIX,
@@ -48,9 +51,15 @@ export default class Sqlite implements DIDsDb {
     private static readonly ARRAY_WILDCARD_END = /\[\*]$/;
     private static readonly ARRAY_WILDCARD_MID = /\[\*]\./;
 
-    static async create(dbFileName: string = 'dids.db', dataFolder: string = 'data'): Promise<DIDsDb> {
+    static async create(dbFileName: string = 'dids.db', dataFolder: string = 'data', resetDb = false): Promise<DIDsDb> {
         const db = new Sqlite(dbFileName, dataFolder);
-        await db.connect();
+        try {
+            await db.connect(resetDb);
+        }
+        catch (error) {
+            await db.disconnect().catch(() => {});
+            throw error;
+        }
         return db;
     }
 
@@ -65,7 +74,7 @@ export default class Sqlite implements DIDsDb {
         return chained;
     }
 
-    async connect(): Promise<void> {
+    async connect(resetDb = false): Promise<void> {
         if (this.db) {
             return;
         }
@@ -74,6 +83,18 @@ export default class Sqlite implements DIDsDb {
             filename: this.dbFile,
             driver: sqlite3.Database
         });
+
+        if (resetDb) {
+            await this.db.exec('BEGIN');
+            try {
+                await this.db.exec(RESET_SEARCH_SCHEMA_SQL);
+                await this.db.exec('COMMIT');
+            }
+            catch (error) {
+                await this.db.exec('ROLLBACK');
+                throw error;
+            }
+        }
 
         await this.db.exec(`
             CREATE TABLE IF NOT EXISTS did_events (
@@ -96,7 +117,13 @@ export default class Sqlite implements DIDsDb {
                 did TEXT NOT NULL UNIQUE,
                 prefix TEXT NOT NULL,
                 prefix_authoritative INTEGER NOT NULL,
-                is_agent INTEGER NOT NULL
+                is_agent INTEGER NOT NULL,
+                stats_type TEXT,
+                stats_registry TEXT,
+                stats_version TEXT,
+                stats_confirmed INTEGER NOT NULL,
+                stats_ephemeral INTEGER NOT NULL,
+                stats_invalid INTEGER NOT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_did_classifications_prefix
@@ -274,6 +301,10 @@ export default class Sqlite implements DIDsDb {
     }
 
     async saveSyncState(key: string, value: string | null): Promise<void> {
+        return this.runExclusive(() => this.saveSyncStateUnlocked(key, value));
+    }
+
+    private async saveSyncStateUnlocked(key: string, value: string | null): Promise<void> {
         if (!this.db) {
             throw new Error('DB not connected');
         }
@@ -425,46 +456,45 @@ export default class Sqlite implements DIDsDb {
                     [suffix]
                 );
                 if (previous && previous.did !== record.did) {
-                    await this.db.run('DELETE FROM did_events WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM did_docs WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM published_credentials WHERE holder_did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM identity_schemas WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM identity_fields WHERE did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM did_prefix_references WHERE source_did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM challenge_receipts WHERE receipt_did = ?', [previous.did]);
-                    await this.db.run('DELETE FROM did_classifications WHERE suffix = ?', [suffix]);
+                    await this.deleteDIDProjectionInTx(previous.did, suffix);
                 }
 
-                const changed = eventChanges.get(record.did) === true;
+                const changed = !previous || previous.did !== record.did || eventChanges.get(record.did) === true;
 
                 if (!changed && !record.removed) {
                     continue;
                 }
 
                 result.changedDids.push(record.did);
-                await this.db.run('DELETE FROM did_events WHERE did = ?', [record.did]);
 
                 if (record.removed) {
-                    await this.db.run('DELETE FROM did_docs WHERE did = ?', [record.did]);
-                    await this.db.run('DELETE FROM published_credentials WHERE holder_did = ?', [record.did]);
-                    await this.db.run('DELETE FROM identity_schemas WHERE did = ?', [record.did]);
-                    await this.db.run('DELETE FROM identity_fields WHERE did = ?', [record.did]);
-                    await this.db.run('DELETE FROM did_prefix_references WHERE source_did = ?', [record.did]);
-                    await this.db.run('DELETE FROM challenge_receipts WHERE receipt_did = ?', [record.did]);
-                    await this.db.run('DELETE FROM did_classifications WHERE suffix = ?', [suffix]);
+                    await this.deleteDIDProjectionInTx(record.did, suffix);
                     result.removedDids += 1;
                     continue;
                 }
 
+                await this.db.run('DELETE FROM did_events WHERE did = ?', [record.did]);
+
                 const classification = classifyDIDPrefix(record.events);
+                const statistics = projectStatistics(record.doc);
                 await this.db.run(`
-                    INSERT INTO did_classifications (suffix, did, prefix, prefix_authoritative, is_agent) VALUES (?, ?, ?, ?, ?)
+                    INSERT INTO did_classifications (suffix, did, prefix, prefix_authoritative, is_agent,
+                        stats_type, stats_registry, stats_version, stats_confirmed, stats_ephemeral, stats_invalid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(suffix) DO UPDATE SET
                         did=excluded.did,
                         prefix=excluded.prefix,
                         prefix_authoritative=excluded.prefix_authoritative,
-                        is_agent=excluded.is_agent
-                `, [suffix, record.did, classification.prefix, classification.authoritative ? 1 : 0, isAgentDID(record.events) ? 1 : 0]);
+                        is_agent=excluded.is_agent,
+                        stats_type=excluded.stats_type,
+                        stats_registry=excluded.stats_registry,
+                        stats_version=excluded.stats_version,
+                        stats_confirmed=excluded.stats_confirmed,
+                        stats_ephemeral=excluded.stats_ephemeral,
+                        stats_invalid=excluded.stats_invalid
+                `, [suffix, record.did, classification.prefix, classification.authoritative ? 1 : 0, isAgentDID(record.events) ? 1 : 0,
+                    statistics.type, statistics.registry, statistics.version,
+                    statistics.confirmed ? 1 : 0, statistics.ephemeral ? 1 : 0, statistics.invalid ? 1 : 0]);
 
                 for (const [index, event] of record.events.entries()) {
                     await this.db.run(
@@ -518,6 +548,44 @@ export default class Sqlite implements DIDsDb {
             await this.db.exec('ROLLBACK');
             throw error;
         }
+    }
+
+    private async deleteDIDProjectionInTx(did: string, suffix: string): Promise<void> {
+        await this.db!.run('DELETE FROM did_events WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM did_docs WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM published_credentials WHERE holder_did = ?', [did]);
+        await this.db!.run('DELETE FROM identity_schemas WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM identity_fields WHERE did = ?', [did]);
+        await this.db!.run('DELETE FROM did_prefix_references WHERE source_did = ?', [did]);
+        await this.db!.run('DELETE FROM challenge_receipts WHERE receipt_did = ?', [did]);
+        await this.db!.run('DELETE FROM did_classifications WHERE suffix = ?', [suffix]);
+    }
+
+    async getStats(options: SearchStatsOptions = {}): Promise<SearchStoredStatistics> {
+        return this.runExclusive(async () => {
+            if (!this.db) throw new Error('DB not connected');
+            await this.db.exec('BEGIN');
+            try {
+                const groups = await this.db.all<StatisticsGroup[]>(`
+                    SELECT dc.stats_type AS type, dc.stats_registry AS registry, dc.stats_version AS version,
+                           dc.stats_confirmed AS confirmed, dc.stats_ephemeral AS ephemeral,
+                           dc.stats_invalid AS invalid, COUNT(*) AS count,
+                           (? IS NULL OR effective.prefix = ? OR (? AND effective.prefix_ambiguous)) AS inScope
+                    FROM did_classifications dc
+                    JOIN did_classifications_effective effective ON effective.suffix = dc.suffix
+                    GROUP BY dc.stats_type, dc.stats_registry, dc.stats_version,
+                             dc.stats_confirmed, dc.stats_ephemeral, dc.stats_invalid, inScope`,
+                [options.didPrefix || null, options.didPrefix || null, options.includeAmbiguous ? 1 : 0]);
+                const state = await this.db.all<Array<{ key: string; value: string }>>('SELECT key, value FROM sync_state');
+                const result = summarizeStatistics(groups, Object.fromEntries(state.map(row => [row.key, row.value])));
+                await this.db.exec('COMMIT');
+                return result;
+            }
+            catch (error) {
+                await this.db.exec('ROLLBACK');
+                throw error;
+            }
+        });
     }
 
     async getDID(did: string): Promise<object | null> {
@@ -986,6 +1054,10 @@ export default class Sqlite implements DIDsDb {
     }
 
     async replaceNetworkMetricSnapshots(snapshots: NetworkMetricSnapshot[]): Promise<void> {
+        return this.runExclusive(() => this.replaceNetworkMetricSnapshotsUnlocked(snapshots));
+    }
+
+    private async replaceNetworkMetricSnapshotsUnlocked(snapshots: NetworkMetricSnapshot[]): Promise<void> {
         if (!this.db) {
             throw new Error('DB not connected');
         }
@@ -1219,7 +1291,9 @@ export default class Sqlite implements DIDsDb {
             if (!this.db) {
                 throw new Error('DB not connected');
             }
-            await this.db.exec(`
+            await this.db.exec('BEGIN');
+            try {
+                await this.db.exec(`
                 DELETE FROM did_docs;
                 DELETE FROM did_events;
                 DELETE FROM did_classifications;
@@ -1231,7 +1305,13 @@ export default class Sqlite implements DIDsDb {
                 DELETE FROM challenge_receipts;
                 DELETE FROM network_metric_snapshots;
                 DELETE FROM sync_state;
-            `);
+                `);
+                await this.db.exec('COMMIT');
+            }
+            catch (error) {
+                await this.db.exec('ROLLBACK');
+                throw error;
+            }
         });
     }
 
