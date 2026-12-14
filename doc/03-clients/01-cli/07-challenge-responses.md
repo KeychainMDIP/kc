@@ -84,6 +84,8 @@ When presented with a challenge, a user can prepare a Verifiable Presentation of
 
 The command above matched the challenge against Bob's held VCs. The encrypted response links the source VC to a copy encrypted for the requester, Alice.
 
+The CLI uses Hyperswarm for challenges and responses by default. To test on a local-only Gatekeeper, pass `--registry local` when creating both the challenge and the response. The requester and responder must use the same Gatekeeper for local assets. Both challenge commands accept the flag, and the response uses it for the presentations it creates as well.
+
 ## Verifying a VP Response
 
 To verify the response received to a challenge, a user passes the DID of the VP received from the VC Holder being challenged. The encrypted response includes its challenge reference.

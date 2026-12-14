@@ -39,6 +39,11 @@
       "browser": "./dist/esm/logger-browser.js",
       "import": "./dist/esm/logger.js",
       "require": "./dist/cjs/logger.cjs"
+    },
+    "./rate-limit": {
+      "types": "./dist/types/rate-limit.d.ts",
+      "import": "./dist/esm/rate-limit.js",
+      "require": "./dist/cjs/rate-limit.cjs"
     }
   },
   "typesVersions": {
@@ -54,6 +59,9 @@
       ],
       "logger": [
         "./dist/types/logger.d.ts"
+      ],
+      "rate-limit": [
+        "./dist/types/rate-limit.d.ts"
       ]
     }
   },

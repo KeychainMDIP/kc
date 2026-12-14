@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.keychain.gatekeeper.model.BlockId;
 import org.keychain.gatekeeper.model.BlockInfo;
@@ -35,6 +36,21 @@ import org.keychain.gatekeeper.model.ProcessEventsResult;
 import org.keychain.gatekeeper.model.ResolveDIDOptions;
 
 class GatekeeperClientTest {
+    @Test
+    void readsLightweightOperationalStatus() throws Exception {
+        server.enqueue(new MockResponse().setBody(
+            "{\"uptimeSeconds\":20,\"eventsQueue\":{\"staged\":1,\"pending\":2,\"processing\":3,\"total\":6,\"active\":true},"
+            + "\"memoryUsage\":{\"rss\":100,\"heapTotal\":90,\"heapUsed\":80,\"external\":10,\"arrayBuffers\":5}}"
+        ).setResponseCode(200));
+        var result = client.getStatus();
+        assertEquals(20, result.uptimeSeconds);
+        assertEquals(6, result.eventsQueue.total);
+        assertEquals(3, result.eventsQueue.processing);
+        assertTrue(result.eventsQueue.active);
+        assertEquals(100, result.memoryUsage.rss);
+        assertEquals("/api/v1/status", server.takeRequest().getPath());
+    }
+
     private MockWebServer server;
     private GatekeeperClient client;
     private ObjectMapper mapper;
@@ -189,6 +205,42 @@ class GatekeeperClientTest {
         var recorded = server.takeRequest();
         assertEquals("GET", recorded.getMethod());
         assertEquals("/api/v1/block/local/latest", recorded.getPath());
+    }
+
+    @Test
+    void importBatchReadsBoundedAdmissionFields() throws Exception {
+        server.enqueue(new MockResponse().setBody(
+            "{\"queued\":0,\"processed\":1,\"rejected\":0,\"total\":1,"
+                + "\"rejectedIndices\":[],\"processedIndices\":[0],"
+                + "\"capacityDeferred\":1,\"capacityDeferredIndices\":[1]}"
+        ).setResponseCode(200));
+
+        ImportBatchResult result = client.importBatch(List.of(new GatekeeperEvent()));
+
+        assertEquals(1, result.processed);
+        assertEquals(0, result.processedIndices[0]);
+        assertEquals(1, result.capacityDeferred);
+        assertEquals(1, result.capacityDeferredIndices[0]);
+    }
+
+    @Test
+    void processEventsReadsBoundedPageFields() throws Exception {
+        server.enqueue(new MockResponse().setBody(
+            "{\"added\":0,\"merged\":0,\"rejected\":1,\"pending\":1,"
+                + "\"hasMore\":true,\"capacityDeferred\":1,"
+                + "\"capacityDeferredHashes\":[\"abc\"],\"rejectedEvents\":[{"
+                + "\"registry\":\"TBTC\",\"time\":\"2026-11-16T00:00:00.000Z\","
+                + "\"ordinal\":[42,0],\"operation\":{\"type\":\"update\"}}]}"
+        ).setResponseCode(200));
+
+        ProcessEventsResult result = client.processEvents();
+
+        assertTrue(result.hasMore);
+        assertEquals(1, result.capacityDeferred);
+        assertEquals("abc", result.capacityDeferredHashes[0]);
+        assertEquals("TBTC", result.rejectedEvents.get(0).registry);
+        assertEquals(List.of(42L, 0L), result.rejectedEvents.get(0).ordinal);
+        assertEquals("update", result.rejectedEvents.get(0).operation.type);
     }
 
     @Test
@@ -356,6 +408,49 @@ class GatekeeperClientTest {
     }
 
     @ParameterizedTest
+    @NullSource
+    @ValueSource(booleans = {false, true})
+    void changeExportsForwardOptionalHistoryFlag(Boolean includeDIDHistories) throws Exception {
+        ObjectNode response = (ObjectNode) fixture("changes");
+        response.remove("removedOperations");
+        response.putArray("dids");
+        if (!Boolean.FALSE.equals(includeDIDHistories)) {
+            response.withArray("dids").addObject()
+                .put("did", "did:test:example")
+                .putArray("events").add(response.get("operations").get(0).get("event"));
+        }
+        server.enqueue(new MockResponse().setBody(response.toString()));
+        IndexExportRequest request = new IndexExportRequest();
+        request.mode = "changes";
+        request.includeOperations = true;
+        request.includeDIDHistories = includeDIDHistories;
+
+        IndexExportResponse page = client.exportIndex(request);
+
+        if (Boolean.FALSE.equals(includeDIDHistories)) {
+            assertTrue(page.dids.isEmpty());
+        } else {
+            assertEquals(1, page.dids.size());
+            assertEquals("did:test:example", page.dids.get(0).did);
+            assertEquals("operation-cid", page.dids.get(0).events.get(0).opid);
+        }
+        assertEquals(4294967296L, page.operations.get(0).seq);
+        assertEquals("accepted-hash", page.operations.get(0).operationHash);
+        assertNull(page.removedOperations);
+        assertEquals("epoch-two", page.indexEpoch);
+        ObjectNode expected = mapper.createObjectNode();
+        expected.put("mode", "changes");
+        expected.put("includeOperations", true);
+        if (includeDIDHistories != null) {
+            expected.put("includeDIDHistories", includeDIDHistories);
+        }
+        RecordedRequest sent = takeRequest();
+        assertEquals("POST", sent.getMethod());
+        assertEquals("/api/v1/index/export", sent.getPath());
+        assertEquals(expected, mapper.readTree(sent.getBody().readUtf8()));
+    }
+
+    @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void queueClearingSupportsOperationsAndHashes(boolean hashes) throws Exception {
         server.enqueue(new MockResponse().setBody("true"));
@@ -374,6 +469,16 @@ class GatekeeperClientTest {
         } else {
             assertEquals(mapper.readTree("[{\"type\":\"delete\",\"did\":\"did:test:example\"}]"), body);
         }
+    }
+
+    @Test
+    void queueReadSupportsSmallerPageLimits() throws Exception {
+        server.enqueue(new MockResponse().setBody("[]"));
+
+        assertTrue(client.getQueue("hyperswarm", 10, 1024).isEmpty());
+
+        RecordedRequest request = takeRequest();
+        assertEquals("/api/v1/queue/hyperswarm?limit=10&maxBytes=1024", request.getPath());
     }
 
     @Test
@@ -456,8 +561,11 @@ class GatekeeperClientTest {
         var status = client.getStatus();
 
         assertEquals(12, status.uptimeSeconds);
-        assertEquals(1, status.dids.total);
-        assertEquals(0, status.dids.byType.assets);
+        assertEquals(6, status.eventsQueue.total);
+        assertEquals(2, status.eventsQueue.staged);
+        assertEquals(3, status.eventsQueue.pending);
+        assertEquals(1, status.eventsQueue.processing);
+        assertTrue(status.eventsQueue.active);
         assertEquals(4294967296L, status.memoryUsage.rss);
         assertEquals("/api/v1/status", takeRequest().getPath());
     }

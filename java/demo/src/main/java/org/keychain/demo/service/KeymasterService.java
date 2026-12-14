@@ -54,10 +54,6 @@ public class KeymasterService {
         return new Keymaster(options);
     }
 
-    public Keymaster getKeymaster() {
-        return requireKeymaster();
-    }
-
     public boolean isReady() {
         return keymaster != null;
     }
@@ -132,10 +128,6 @@ public class KeymasterService {
         return requireKeymaster().listIds();
     }
 
-    public String createId(String name) {
-        return requireKeymaster().createId(name);
-    }
-
     public String createId(String name, String registry) {
         return requireKeymaster().createId(name, registry);
     }
@@ -178,10 +170,6 @@ public class KeymasterService {
 
     public java.util.Map<String, String> listNames(boolean includeIds) {
         return requireKeymaster().listNames(includeIds);
-    }
-
-    public java.util.List<String> listGroups() {
-        return requireKeymaster().listGroups();
     }
 
     public String createChallenge(java.util.Map<String, Object> challenge, String registry) {
@@ -276,24 +264,12 @@ public class KeymasterService {
         return requireKeymaster().bindCredential(schemaId, subjectId);
     }
 
-    public String issueCredential(java.util.Map<String, Object> credential) {
-        return requireKeymaster().issueCredential(credential);
-    }
-
     public java.util.Map<String, Object> publishCredential(String did, boolean reveal) {
         return requireKeymaster().publishCredential(did, reveal);
     }
 
     public String unpublishCredential(String did) {
         return requireKeymaster().unpublishCredential(did);
-    }
-
-    public List<String> listSchemas() {
-        return requireKeymaster().listSchemas();
-    }
-
-    public Object getSchema(String did) {
-        return requireKeymaster().getSchema(did);
     }
 
     public boolean setSchema(String did, Object schema) {

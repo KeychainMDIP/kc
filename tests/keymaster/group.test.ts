@@ -3,7 +3,7 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { InvalidDIDError, ExpectedExceptionError, UnknownIDError } from '@mdip/common/errors';
+import { InvalidDIDError, UnknownIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { jest } from '@jest/globals';
 
@@ -133,13 +133,8 @@ describe('addGroupMember', () => {
         const groupName = 'mockGroup';
         const groupDid = await keymaster.createGroup(groupName);
 
-        try {
-            await keymaster.addGroupMember(groupDid, 'mockAlias');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.addGroupMember(groupDid, 'mockAlias'))
+            .rejects.toHaveProperty('type', UnknownIDError.type);
     });
 
     it('should add a DID to a group alias', async () => {
@@ -168,13 +163,8 @@ describe('addGroupMember', () => {
         const mockAnchor = { name: 'mockData' };
         const dataDid = await keymaster.createAsset(mockAnchor);
 
-        try {
-            await keymaster.addGroupMember('mockAlias', dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.addGroupMember('mockAlias', dataDid))
+            .rejects.toHaveProperty('type', UnknownIDError.type);
     });
 
     it('should add a member to the group only once', async () => {
@@ -299,49 +289,24 @@ describe('addGroupMember', () => {
         const groupName = 'mockGroup';
         const groupDid = await keymaster.createGroup(groupName);
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.addGroupMember(groupDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.addGroupMember(groupDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember(groupDid, 100);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember(groupDid, 100))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember(groupDid, [1, 2, 3]);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember(groupDid, [1, 2, 3]))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember(groupDid, { name: 'mock' });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember(groupDid, { name: 'mock' }))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            await keymaster.addGroupMember(groupDid, 'did:mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: memberId');
-        }
+        await expect(keymaster.addGroupMember(groupDid, 'did:mock'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: memberId');
     });
 
     it('should not add a member to a non-group', async () => {
@@ -349,70 +314,35 @@ describe('addGroupMember', () => {
         const mockAnchor = { name: 'mockData' };
         const dataDid = await keymaster.createAsset(mockAnchor);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember(null, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember(null, dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember(100, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember(100, dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember([1, 2, 3], dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember([1, 2, 3], dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.addGroupMember({ name: 'mock' }, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.addGroupMember({ name: 'mock' }, dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            await keymaster.addGroupMember(agentDid, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: groupId');
-        }
+        await expect(keymaster.addGroupMember(agentDid, dataDid))
+            .rejects.toHaveProperty('message', 'Invalid parameter: groupId');
 
-        try {
-            await keymaster.addGroupMember(dataDid, agentDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: groupId');
-        }
+        await expect(keymaster.addGroupMember(dataDid, agentDid))
+            .rejects.toHaveProperty('message', 'Invalid parameter: groupId');
     });
 
     it('should not add a group to itself', async () => {
         await keymaster.createId('Bob');
         const groupDid = await keymaster.createGroup('group');
 
-        try {
-            await keymaster.addGroupMember(groupDid, groupDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe("Invalid parameter: can't add a group to itself");
-        }
+        await expect(keymaster.addGroupMember(groupDid, groupDid))
+            .rejects.toHaveProperty('message', "Invalid parameter: can't add a group to itself");
     });
 
     it('should not add a member that contains group', async () => {
@@ -424,13 +354,8 @@ describe('addGroupMember', () => {
         await keymaster.addGroupMember(group1Did, group2Did);
         await keymaster.addGroupMember(group2Did, group3Did);
 
-        try {
-            await keymaster.addGroupMember(group3Did, group1Did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe("Invalid parameter: can't create mutual membership");
-        }
+        await expect(keymaster.addGroupMember(group3Did, group1Did))
+            .rejects.toHaveProperty('message', "Invalid parameter: can't create mutual membership");
     });
 });
 
@@ -560,49 +485,24 @@ describe('removeGroupMember', () => {
         const groupName = 'mockGroup';
         const groupDid = await keymaster.createGroup(groupName);
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.removeGroupMember(groupDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.removeGroupMember(groupDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember(groupDid, 100);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember(groupDid, 100))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember(groupDid, [1, 2, 3]);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember(groupDid, [1, 2, 3]))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember(groupDid, { name: 'mock' });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember(groupDid, { name: 'mock' }))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            await keymaster.removeGroupMember(groupDid, 'did:mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: memberId');
-        }
+        await expect(keymaster.removeGroupMember(groupDid, 'did:mock'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: memberId');
     });
 
     it('should not remove a member from a non-group', async () => {
@@ -610,66 +510,30 @@ describe('removeGroupMember', () => {
         const mockAnchor = { name: 'mockData' };
         const dataDid = await keymaster.createAsset(mockAnchor);
 
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.removeGroupMember();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.removeGroupMember()).rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember(null, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember(null, dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember(100, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember(100, dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember([1, 2, 3], dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember([1, 2, 3], dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid arg
-            await keymaster.removeGroupMember({ name: 'mock' }, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, invalid arg
+        await expect(keymaster.removeGroupMember({ name: 'mock' }, dataDid))
+            .rejects.toHaveProperty('message', InvalidDIDError.type);
 
-        try {
-            await keymaster.removeGroupMember(agentDid, dataDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: groupId');
-        }
+        await expect(keymaster.removeGroupMember(agentDid, dataDid))
+            .rejects.toHaveProperty('message', 'Invalid parameter: groupId');
 
-        try {
-            await keymaster.removeGroupMember(dataDid, agentDid);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: groupId');
-        }
+        await expect(keymaster.removeGroupMember(dataDid, agentDid))
+            .rejects.toHaveProperty('message', 'Invalid parameter: groupId');
     });
 });
 
@@ -901,14 +765,8 @@ describe('getGroup', () => {
     });
 
     it('should raise an exception if no DID specified', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.getGroup();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.getGroup()).rejects.toHaveProperty('message', InvalidDIDError.type);
     });
 });
 

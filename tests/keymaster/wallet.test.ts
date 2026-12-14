@@ -9,7 +9,6 @@ import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
 import WalletWeb from '@mdip/keymaster/wallet/web';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { MdipDocument } from "@mdip/gatekeeper/types";
 import { TestHelper } from './helper.ts';
@@ -195,14 +194,9 @@ describe('loadWallet', () => {
     it('should throw exception saving a deprecated encrypted wallet', async () => {
         const mockWallet = { salt: "", iv: "", data: "" };
 
-        try {
-            // @ts-expect-error Testing unsupported historical wallet shape
-            await keymaster.saveWallet(mockWallet);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            // eslint-disable-next-line sonarjs/no-duplicate-string
-            expect(error.message).toBe('Keymaster: Unsupported wallet version.');
-        }
+        // @ts-expect-error Testing unsupported historical wallet shape
+        await expect(keymaster.saveWallet(mockWallet))
+            .rejects.toHaveProperty('message', 'Keymaster: Unsupported wallet version.');
     });
 
     it('should upgrade a v0 unencrypted wallet to v1', async () => {
@@ -269,12 +263,8 @@ describe('loadWallet', () => {
         delete clone.seed.mnemonicEnc;
         await wallet.saveWallet(clone);
 
-        try {
-            await keymaster.loadWallet();
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: Unsupported wallet version.');
-        }
+        await expect(keymaster.loadWallet())
+            .rejects.toHaveProperty('message', 'Keymaster: Unsupported wallet version.');
     });
 });
 
@@ -646,12 +636,8 @@ describe('saveWallet', () => {
         const wallet = new WalletJsonMemory();
         const keymaster = new Keymaster({ gatekeeper, wallet, cipher, passphrase: 'incorrect' });
 
-        try {
-            await keymaster.saveWallet(MOCK_WALLET_V1_ENCRYPTED, true);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Keymaster: Incorrect passphrase.');
-        }
+        await expect(keymaster.saveWallet(MOCK_WALLET_V1_ENCRYPTED, true))
+            .rejects.toHaveProperty('message', 'Keymaster: Incorrect passphrase.');
     });
 });
 
@@ -687,13 +673,8 @@ describe('updateSeedBank', () => {
     it('should throw error on missing DID', async () => {
         const doc: MdipDocument = {};
 
-        try {
-            await keymaster.updateSeedBank(doc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: seed bank missing DID');
-        }
+        await expect(keymaster.updateSeedBank(doc))
+            .rejects.toHaveProperty('message', 'Invalid parameter: seed bank missing DID');
     });
 });
 
@@ -758,14 +739,8 @@ describe('newWallet', () => {
     });
 
     it('should throw exception on invalid mnemonic', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, incorrect argument
-            await keymaster.newWallet([]);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: mnemonic');
-        }
+        // @ts-expect-error Testing invalid usage, incorrect argument
+        await expect(keymaster.newWallet([])).rejects.toHaveProperty('message', 'Invalid parameter: mnemonic');
     });
 });
 
@@ -1519,20 +1494,12 @@ describe('no WebCrypto subtle', () => {
     });
 
     it('encMnemonic will throw without crypto subtle', async () => {
-        try {
-            await encMnemonic("", PASSPHRASE);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Web Cryptography API not available');
-        }
+        await expect(encMnemonic("", PASSPHRASE))
+            .rejects.toHaveProperty('message', 'Web Cryptography API not available');
     });
 
     it('decMnemonic will throw without crypto subtle', async () => {
-        try {
-            await decMnemonic(MOCK_WALLET_V0_ENCRYPTED, PASSPHRASE);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Web Cryptography API not available');
-        }
+        await expect(decMnemonic(MOCK_WALLET_V0_ENCRYPTED, PASSPHRASE))
+            .rejects.toHaveProperty('message', 'Web Cryptography API not available');
     });
 });

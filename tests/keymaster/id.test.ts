@@ -4,7 +4,7 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { InvalidDIDError, ExpectedExceptionError, UnknownIDError, InvalidParameterError } from '@mdip/common/errors';
+import { InvalidDIDError, UnknownIDError, InvalidParameterError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 
 let ipfs: HeliaClient;
@@ -115,12 +115,8 @@ describe('createId', () => {
         const name = 'Bob';
         await keymaster.createId(name);
 
-        try {
-            await keymaster.createId(name);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {            // eslint-disable-next-line
-            expect(error.message).toBe('Invalid parameter: name already used');
-        }
+        await expect(keymaster.createId(name))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name already used');
     });
 
     it('should create a second ID with a different name', async () => {
@@ -188,68 +184,28 @@ describe('createId', () => {
         // eslint-disable-next-line
         const expectedError = 'Invalid parameter: name must be a non-empty string';
 
-        try {
-            await keymaster.createId('');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.createId('')).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            await keymaster.createId('    ');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.createId('    ')).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            // @ts-expect-error Testing invalid usage, incorrect argument
-            await keymaster.createId(undefined);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        // @ts-expect-error Testing invalid usage, incorrect argument
+        await expect(keymaster.createId(undefined)).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            // @ts-expect-error Testing invalid usage, incorrect argument
-            await keymaster.createId(0);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        // @ts-expect-error Testing invalid usage, incorrect argument
+        await expect(keymaster.createId(0)).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            // @ts-expect-error Testing invalid usage, incorrect argument
-            await keymaster.createId({});
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        // @ts-expect-error Testing invalid usage, incorrect argument
+        await expect(keymaster.createId({})).rejects.toHaveProperty('message', expectedError);
     });
 
     it('should not create an ID with a name that is too long', async () => {
-        try {
-            await keymaster.createId('1234567890123456789012345678901234567890');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name too long');
-        }
+        await expect(keymaster.createId('1234567890123456789012345678901234567890'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name too long');
     });
 
     it('should not create an ID with a name that contains unprintable characters', async () => {
-        try {
-            await keymaster.createId('hello\nworld!');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name contains unprintable characters');
-        }
+        await expect(keymaster.createId('hello\nworld!'))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name contains unprintable characters');
     });
 });
 
@@ -311,30 +267,18 @@ describe('createIdOperation', () => {
         const name = 'Eve';
         await keymaster.createId(name);
 
-        try {
-            await keymaster.createIdOperation(name);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name already used');
-        }
+        await expect(keymaster.createIdOperation(name))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name already used');
     });
 
     it('should throw error for empty name', async () => {
-        try {
-            await keymaster.createIdOperation('');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name must be a non-empty string');
-        }
+        await expect(keymaster.createIdOperation(''))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name must be a non-empty string');
     });
 
     it('should throw error for whitespace-only name', async () => {
-        try {
-            await keymaster.createIdOperation('   ');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name must be a non-empty string');
-        }
+        await expect(keymaster.createIdOperation('   '))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name must be a non-empty string');
     });
 
     it('should create valid signature that can be verified', async () => {
@@ -433,12 +377,7 @@ describe('removeId', () => {
 
         await keymaster.createId(name1);
 
-        try {
-            await keymaster.removeId(name2);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.removeId(name2)).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -514,24 +453,15 @@ describe('renameId', () => {
         const name1 = 'Bob';
         const name2 = 'Alice';
 
-        try {
-            await keymaster.renameId(name1, name2);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.renameId(name1, name2)).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 
     it('should not rename to an already existing ID', async () => {
         const name1 = 'Bob';
         await keymaster.createId(name1);
 
-        try {
-            await keymaster.renameId(name1, name1);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(InvalidParameterError.type);
-        }
+        await expect(keymaster.renameId(name1, name1))
+            .rejects.toHaveProperty('type', InvalidParameterError.type);
     });
 });
 
@@ -552,13 +482,7 @@ describe('setCurrentId', () => {
     it('should not switch to an invalid ID', async () => {
         await keymaster.createId('Bob');
 
-        try {
-            await keymaster.setCurrentId('Alice');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.setCurrentId('Alice')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -726,13 +650,8 @@ describe('recoverId', () => {
         const did = await keymaster.createId('Bob');
         await keymaster.backupId();
 
-        try {
-            await keymaster.recoverId(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Keymaster: Bob already exists in wallet');
-        }
+        await expect(keymaster.recoverId(did))
+            .rejects.toHaveProperty('message', 'Keymaster: Bob already exists in wallet');
     });
 
     it('should not recover an id to a different wallet', async () => {
@@ -742,13 +661,7 @@ describe('recoverId', () => {
         // reset to a different wallet
         await keymaster.newWallet(undefined, true);
 
-        try {
-            await keymaster.recoverId(did);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        await expect(keymaster.recoverId(did)).rejects.toHaveProperty('message', InvalidDIDError.type);
     });
 });
 
@@ -769,24 +682,12 @@ describe('testAgent', () => {
     });
 
     it('should raise an exception if no DID specified', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage, missing arg
-            await keymaster.testAgent();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(InvalidDIDError.type);
-        }
+        // @ts-expect-error Testing invalid usage, missing arg
+        await expect(keymaster.testAgent()).rejects.toHaveProperty('message', InvalidDIDError.type);
     });
 
     it('should raise an exception if invalid DID specified', async () => {
-        try {
-            await keymaster.testAgent('mock');
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.testAgent('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });
 
@@ -839,11 +740,6 @@ describe('setCurrentId', () => {
         await keymaster.createId('Carol');
         await keymaster.createId('Victor');
 
-        try {
-            await keymaster.setCurrentId('mock');
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.type).toBe(UnknownIDError.type);
-        }
+        await expect(keymaster.setCurrentId('mock')).rejects.toHaveProperty('type', UnknownIDError.type);
     });
 });

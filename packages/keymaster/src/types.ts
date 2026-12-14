@@ -1,8 +1,11 @@
+import type { WaitUntilReadyOptions as ReadinessOptions } from '@mdip/common/utils';
 import { Cipher, EcdsaJwkPublic } from '@mdip/cipher/types';
 import {
     GatekeeperInterface,
     MdipDocument,
     ResolveDIDOptions,
+    GetStatusResult,
+    CheckDIDsResultByType,
 } from '@mdip/gatekeeper/types';
 
 export interface HDKey {
@@ -249,6 +252,62 @@ export interface SearchEngine {
     search(query: object): Promise<string[]>;
 }
 
+export interface SearchStatsOptions {
+    didPrefix?: string;
+    includeAmbiguous?: boolean;
+}
+
+export interface SearchDIDStatistics {
+    total: number;
+    byType: CheckDIDsResultByType;
+    byRegistry: Record<string, number>;
+    byVersion: Record<string, number>;
+}
+
+export interface SearchIndexStatistics {
+    epoch: string | null;
+    snapshotComplete: boolean;
+    snapshotCursor: string | null;
+    changesCursor: string | null;
+    appliedAt: string | null;
+    caughtUpCursor: string | null;
+    caughtUpAt: string | null;
+    state: 'snapshot' | 'catching_up' | 'caught_up';
+    lastError: string | null;
+}
+
+export interface SearchStoredStatistics {
+    dids: SearchDIDStatistics;
+    scopedDids: SearchDIDStatistics;
+    index: SearchIndexStatistics;
+    sync: {
+        snapshotComplete: boolean;
+        snapshotCursor: string | null;
+        snapshotCheckpointCursor: string | null;
+        changesCursor: string | null;
+        lastSyncStartedAt: string | null;
+        lastSyncCompletedAt: string | null;
+        lastSyncError: string | null;
+        lastSyncMode: string | null;
+        lastPagesProcessed: number;
+        lastDidsChanged: number;
+        lastBlocksStored: number;
+    };
+    metrics: { lastRebuiltAt: string | null; lastError: string | null };
+}
+
+export type GatekeeperStatusSample =
+    | { available: true; sampledAt: string; status: GetStatusResult }
+    | { available: false; sampledAt: string; reason: 'unsupported_status' | 'unavailable' };
+
+export interface SearchStatusResult extends SearchStoredStatistics {
+    ready: boolean;
+    db: string;
+    role: 'writer' | 'reader';
+    scope: { didPrefix: string | null; includeAmbiguous: boolean };
+    gatekeeper: GatekeeperStatusSample;
+}
+
 export interface KeymasterOptions {
     passphrase: string;
     gatekeeper: GatekeeperInterface;
@@ -272,16 +331,11 @@ export interface PossiblySigned {
     signature?: Signature;
 }
 
-export interface RestClientOptions {
+export interface RestClientOptions extends ReadinessOptions {
     url?: string;
     console?: any;
-    signal?: AbortSignal;
     timeoutMs?: number;
     waitUntilReady?: boolean;
-    intervalSeconds?: number;
-    chatty?: boolean;
-    becomeChattyAfter?: number;
-    maxRetries?: number;
 }
 
 export interface KeymasterClientOptions extends RestClientOptions {
@@ -290,12 +344,7 @@ export interface KeymasterClientOptions extends RestClientOptions {
 export interface SearchClientOptions extends RestClientOptions {
 }
 
-export interface WaitUntilReadyOptions {
-    signal?: AbortSignal;
-    intervalSeconds?: number;
-    chatty?: boolean;
-    becomeChattyAfter?: number;
-    maxRetries?: number;
+export interface WaitUntilReadyOptions extends ReadinessOptions {
 }
 
 export interface DmailMessage {

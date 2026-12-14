@@ -4,7 +4,6 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 
 let ipfs: HeliaClient;
@@ -57,98 +56,48 @@ describe('addName', () => {
         const alice = await keymaster.createId('Alice');
         const bob = await keymaster.createId('Bob');
 
-        try {
-            await keymaster.addName('Jack', alice);
-            await keymaster.addName('Jack', bob);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name already used');
-        }
+        await keymaster.addName('Jack', alice);
+        await expect(keymaster.addName('Jack', bob))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name already used');
     });
 
     it('should not add a name that is same as an ID', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
-            await keymaster.addName('Alice', alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name already used');
-        }
+        await expect(keymaster.addName('Alice', alice))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name already used');
     });
 
     it('should not add an empty name', async () => {
         const alice = await keymaster.createId('Alice');
         const expectedError = 'Invalid parameter: name must be a non-empty string';
 
-        try {
-            await keymaster.addName('', alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.addName('', alice)).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            await keymaster.addName('    ', alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        await expect(keymaster.addName('    ', alice)).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid name arg
-            await keymaster.addName(undefined, alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        // @ts-expect-error Testing invalid usage, invalid name arg
+        await expect(keymaster.addName(undefined, alice)).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid name arg
-            await keymaster.addName(0, alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        // @ts-expect-error Testing invalid usage, invalid name arg
+        await expect(keymaster.addName(0, alice)).rejects.toHaveProperty('message', expectedError);
 
-        try {
-            // @ts-expect-error Testing invalid usage, invalid name arg
-            await keymaster.addName({}, alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(expectedError);
-        }
+        // @ts-expect-error Testing invalid usage, invalid name arg
+        await expect(keymaster.addName({}, alice)).rejects.toHaveProperty('message', expectedError);
     });
 
     it('should not add a name that is too long', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
-            await keymaster.addName('1234567890123456789012345678901234567890', alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name too long');
-        }
+        await expect(keymaster.addName('1234567890123456789012345678901234567890', alice))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name too long');
     });
 
     it('should not add a name that contains unprintable characters', async () => {
         const alice = await keymaster.createId('Alice');
 
-        try {
-            await keymaster.addName('hello\nworld!', alice);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: name contains unprintable characters');
-        }
+        await expect(keymaster.addName('hello\nworld!', alice))
+            .rejects.toHaveProperty('message', 'Invalid parameter: name contains unprintable characters');
     });
 });
 

@@ -1,7 +1,6 @@
 import { jest } from '@jest/globals';
 import nock from 'nock';
 import GatekeeperClient from '@mdip/gatekeeper/client';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 
 const GatekeeperURL = 'http://gatekeeper.org';
 const ServerError = { message: 'Server error' };
@@ -275,13 +274,7 @@ describe('getVersion', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getVersion();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getVersion()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -304,13 +297,7 @@ describe('resetDb', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.resetDb();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.resetDb()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -333,17 +320,22 @@ describe('verifyDb', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.verifyDb();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.verifyDb()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
 describe('getStatus', () => {
+    it('applies per-status request limits without changing the client deadline', async () => {
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL, timeoutMs: 1000 });
+        nock(GatekeeperURL).get(Endpoints.status).delay(50).reply(200, { uptimeSeconds: 1 });
+        await expect(gatekeeper.getStatus({ timeoutMs: 10 })).rejects.toContain('timeout');
+        nock(GatekeeperURL).get(Endpoints.status).reply(200, { uptimeSeconds: 2, padding: 'x'.repeat(100) });
+        await expect(gatekeeper.getStatus({ maxResponseBytes: 20 })).rejects.toContain('maxContentLength');
+        nock(GatekeeperURL).get(Endpoints.status).delay(30).reply(200, { uptimeSeconds: 3 });
+        await expect(gatekeeper.getStatus()).resolves.toMatchObject({ uptimeSeconds: 3 });
+        await expect(gatekeeper.getStatus({ timeoutMs: 0 })).rejects.toThrow('positive safe integers');
+        await expect(gatekeeper.getStatus({ maxResponseBytes: Infinity })).rejects.toThrow('positive safe integers');
+    });
     it('should return server status', async () => {
         nock(GatekeeperURL)
             .get(Endpoints.status)
@@ -362,13 +354,7 @@ describe('getStatus', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getStatus();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getStatus()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -391,13 +377,7 @@ describe('listRegistries', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.listRegistries();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.listRegistries()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -420,13 +400,8 @@ describe('createDID', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.createDID({ type: 'create' });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.createDID({ type: 'create' }))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -462,13 +437,7 @@ describe('resolveDID', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.resolveDID(MockDID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('DID not found');
-        }
+        await expect(gatekeeper.resolveDID(MockDID)).rejects.toHaveProperty('message', 'DID not found');
     });
 });
 
@@ -491,13 +460,8 @@ describe('updateDID', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.updateDID({ type: 'update', did: MockDID });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.updateDID({ type: 'update', did: MockDID }))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -520,13 +484,8 @@ describe('deleteDID', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.deleteDID({ type: 'delete', did: MockDID });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.deleteDID({ type: 'delete', did: MockDID }))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -549,13 +508,7 @@ describe('getDIDs', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getDIDs();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getDIDs()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -579,14 +532,8 @@ describe('removeDIDs', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            // @ts-expect-error Testing without arguments
-            await gatekeeper.removeDIDs();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        // @ts-expect-error Testing without arguments
+        await expect(gatekeeper.removeDIDs()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -609,13 +556,7 @@ describe('exportDIDs', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.exportDIDs();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.exportDIDs()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -645,18 +586,22 @@ describe('importDIDs', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            // @ts-expect-error Testing without arguments
-            await gatekeeper.importDIDs();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        // @ts-expect-error Testing without arguments
+        await expect(gatekeeper.importDIDs()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
 describe('exportIndex', () => {
+    it('forwards an explicit history opt-out without dropping operation records', async () => {
+        const request = { mode: 'changes' as const, cursor: '0', includeOperations: true, includeDIDHistories: false };
+        const result = { mode: 'changes', indexEpoch: 'epoch-test', cursor: '1', checkpointCursor: '1',
+            hasMore: false, dids: [], blocks: [], operations: [] };
+        const scope = nock(GatekeeperURL).post(Endpoints.index.export, request).reply(200, result);
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        await expect(gatekeeper.exportIndex(request)).resolves.toStrictEqual(result);
+        expect(scope.isDone()).toBe(true);
+    });
+
     it('should return index export response', async () => {
         const exportResponse = {
             mode: 'changes',
@@ -685,13 +630,8 @@ describe('exportIndex', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.exportIndex({ mode: 'changes' });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.exportIndex({ mode: 'changes' }))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 
     it('should throw database unavailable payload on exportIndex 503', async () => {
@@ -730,21 +670,32 @@ describe('exportBatch', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.exportBatch();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.exportBatch()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
 describe('importBatch', () => {
+    it('sends an optional expected epoch and preserves reset-conflict responses', async () => {
+        nock(GatekeeperURL, { reqheaders: { 'x-mdip-index-epoch': 'old-epoch' } })
+            .post(Endpoints.batch.import, [])
+            .reply(409, { error: 'gatekeeper_index_epoch_changed' });
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        await expect(gatekeeper.importBatch([], 'old-epoch'))
+            .rejects.toEqual({ error: 'gatekeeper_index_epoch_changed' });
+    });
     it('should return imported batch results', async () => {
         nock(GatekeeperURL)
             .post(Endpoints.batch.import)
-            .reply(200, { queued: 0, processed: 0, rejected: 0, total: 0, rejectedIndices: [] });
+            .reply(200, {
+                queued: 0,
+                processed: 1,
+                rejected: 0,
+                total: 1,
+                rejectedIndices: [],
+                processedIndices: [0],
+                capacityDeferred: 1,
+                capacityDeferredIndices: [1],
+            });
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
         // @ts-expect-error Testing without arguments
@@ -752,10 +703,13 @@ describe('importBatch', () => {
 
         expect(results).toStrictEqual({
             queued: 0,
-            processed: 0,
+            processed: 1,
             rejected: 0,
-            total: 0,
+            total: 1,
             rejectedIndices: [],
+            processedIndices: [0],
+            capacityDeferred: 1,
+            capacityDeferredIndices: [1],
         });
     });
 
@@ -766,14 +720,8 @@ describe('importBatch', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            // @ts-expect-error Testing without arguments
-            await gatekeeper.importBatch();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        // @ts-expect-error Testing without arguments
+        await expect(gatekeeper.importBatch()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -791,6 +739,27 @@ describe('getQueue', () => {
         expect(queue).toStrictEqual([]);
     });
 
+    it('requests a smaller queue head page', async () => {
+        nock(GatekeeperURL)
+            .get(`${Endpoints.queue}/${mockRegistry}`)
+            .query({ limit: 2, maxBytes: 1024 })
+            .reply(200, []);
+
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        await expect(gatekeeper.getQueue(mockRegistry, { limit: 2, maxBytes: 1024 }))
+            .resolves.toStrictEqual([]);
+    });
+
+    it('preserves an oversized-head error response', async () => {
+        nock(GatekeeperURL)
+            .get(`${Endpoints.queue}/${mockRegistry}`)
+            .reply(409, { error: 'queue_operation_exceeds_page_limit' });
+
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        await expect(gatekeeper.getQueue(mockRegistry))
+            .rejects.toStrictEqual({ error: 'queue_operation_exceeds_page_limit' });
+    });
+
     it('should throw exception on getQueue server error', async () => {
         const mockRegistry = 'local';
 
@@ -800,17 +769,18 @@ describe('getQueue', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getQueue(mockRegistry);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getQueue(mockRegistry)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
 describe('clearQueue', () => {
+    it('sends the expected epoch when clearing a publication queue', async () => {
+        nock(GatekeeperURL, { reqheaders: { 'x-mdip-index-epoch': 'current-epoch' } })
+            .post(`${Endpoints.queue}/hyperswarm/clear`, [])
+            .reply(200, 'true', { 'Content-Type': 'application/json' });
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        await expect(gatekeeper.clearQueue('hyperswarm', [], 'current-epoch')).resolves.toBe(true);
+    });
     const mockRegistry = 'local';
 
     it('should return clear status', async () => {
@@ -834,27 +804,55 @@ describe('clearQueue', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            // @ts-expect-error Testing missing argument
-            await gatekeeper.clearQueue(mockRegistry);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        // @ts-expect-error Testing missing argument
+        await expect(gatekeeper.clearQueue(mockRegistry))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
 describe('processEvents', () => {
+    it('sends an optional expected epoch when processing', async () => {
+        nock(GatekeeperURL, { reqheaders: { 'x-mdip-index-epoch': 'current-epoch' } })
+            .post(Endpoints.events.process)
+            .reply(200, { added: 0, pending: 0 });
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        await expect(gatekeeper.processEvents('current-epoch')).resolves.toEqual({ added: 0, pending: 0 });
+    });
     it('should return process status', async () => {
+        const rejectedEvents = [{
+            registry: 'TBTC',
+            time: '2026-11-16T00:00:00.000Z',
+            ordinal: [42, 0],
+            operation: { type: 'update', did: MockDID },
+        }];
         nock(GatekeeperURL)
             .post(Endpoints.events.process)
-            .reply(200, { added: 0, merged: 0, pending: 0, acceptedHashes: [], acceptedEvents: [] });
+            .reply(200, {
+                added: 0,
+                merged: 0,
+                pending: 1,
+                acceptedHashes: [],
+                acceptedEvents: [],
+                rejectedEvents,
+                hasMore: true,
+                capacityDeferred: 1,
+                capacityDeferredHashes: ['abc'],
+            });
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
         const status = await gatekeeper.processEvents();
 
-        expect(status).toStrictEqual({ added: 0, merged: 0, pending: 0, acceptedHashes: [], acceptedEvents: [] });
+        expect(status).toStrictEqual({
+            added: 0,
+            merged: 0,
+            pending: 1,
+            acceptedHashes: [],
+            acceptedEvents: [],
+            rejectedEvents,
+            hasMore: true,
+            capacityDeferred: 1,
+            capacityDeferredHashes: ['abc'],
+        });
     });
 
     it('should throw exception on processEvents server error', async () => {
@@ -864,13 +862,7 @@ describe('processEvents', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.processEvents();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.processEvents()).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -889,6 +881,15 @@ describe('addJSON', () => {
         expect(cid).toStrictEqual(mockCID);
     });
 
+    it('returns the error message when building the request body fails', async () => {
+        const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
+        const data = {
+            get value() { throw new Error('Cannot read value'); },
+        };
+
+        await expect(gatekeeper.addJSON(data)).rejects.toBe('Cannot read value');
+    });
+
     it('should throw exception on addJSON server error', async () => {
         nock(GatekeeperURL)
             .post(Endpoints.cas.json)
@@ -896,13 +897,7 @@ describe('addJSON', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.addJSON(mockJSON);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.addJSON(mockJSON)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -928,13 +923,7 @@ describe('getJSON', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getJSON(mockCID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getJSON(mockCID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -960,13 +949,7 @@ describe('addText', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.addText(mockText);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.addText(mockText)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -992,13 +975,7 @@ describe('getText', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getText(mockCID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getText(mockCID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1024,13 +1001,7 @@ describe('addData', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.addData(mockData);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.addData(mockData)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1056,13 +1027,7 @@ describe('getData', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getData(mockCID);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getData(mockCID)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1088,13 +1053,8 @@ describe('addBlock', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.addBlock(mockRegistry, mockBlock);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.addBlock(mockRegistry, mockBlock))
+            .rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1154,13 +1114,7 @@ describe('getBlock', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.getBlock(mockRegistry);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.getBlock(mockRegistry)).rejects.toHaveProperty('message', ServerError.message);
     });
 });
 
@@ -1225,11 +1179,6 @@ describe('generateDID', () => {
 
         const gatekeeper = await GatekeeperClient.create({ url: GatekeeperURL });
 
-        try {
-            await gatekeeper.generateDID(op);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe(ServerError.message);
-        }
+        await expect(gatekeeper.generateDID(op)).rejects.toHaveProperty('message', ServerError.message);
     });
 });

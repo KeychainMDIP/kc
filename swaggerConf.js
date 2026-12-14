@@ -11,6 +11,12 @@ const baseDefinition = {
 };
 
 const keymasterSchemas = {
+    Error: {
+        type: 'object',
+        properties: {
+            error: { type: 'string' },
+        },
+    },
     EncryptedMnemonic: {
         type: 'object',
         required: ['salt', 'iv', 'data'],
@@ -111,6 +117,17 @@ const keymasterSchemas = {
     },
 };
 
+const keymasterResponses = {
+    InternalServerError: {
+        description: 'Internal server error.',
+        content: {
+            'application/json': {
+                schema: { $ref: '#/components/schemas/Error' },
+            },
+        },
+    },
+};
+
 const gatekeeperOptions = {
     failOnErrors: true,
     definition: {
@@ -133,7 +150,10 @@ const keymasterOptions = {
             ...baseDefinition.info,
             title: 'Keymaster API'
         },
-        components: { schemas: keymasterSchemas },
+        components: {
+            schemas: keymasterSchemas,
+            responses: keymasterResponses,
+        },
         servers: [{ url: 'http://localhost:4226/api/v1', description: 'Local Keymaster' }]
     },
     apis: ['services/keymaster/server/src/keymaster-api.ts']

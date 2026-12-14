@@ -1,5 +1,15 @@
+import type { WaitUntilReadyOptions } from '@mdip/common/utils';
 import { EcdsaJwkPublic } from '@mdip/cipher/types';
 import { IPFSClient } from "@mdip/ipfs/types";
+
+export const MAX_OPERATION_PAGE_COUNT = 300;
+export const MAX_OPERATION_PAGE_BYTES = 512 * 1024;
+export const QUEUE_OPERATION_EXCEEDS_PAGE_LIMIT = 'queue_operation_exceeds_page_limit';
+
+export interface QueueReadOptions {
+    limit?: number;
+    maxBytes?: number;
+}
 
 export interface JsonDbFile {
     dids: Record<string, GatekeeperEvent[]>
@@ -9,6 +19,9 @@ export interface JsonDbFile {
     indexSeq?: number;
     indexChanges?: IndexChangeRecord[];
     indexEpoch?: string;
+    lifecycle?: Record<string, DIDLifecycle>;
+    expirationJobs?: Record<string, ExpirationJob>;
+    lifecycleMetadata?: LifecycleMetadata;
 }
 
 export interface ImportBatchResult {
@@ -17,6 +30,9 @@ export interface ImportBatchResult {
     rejected: number;
     total: number;
     rejectedIndices: number[];
+    capacityDeferred?: number;
+    capacityDeferredIndices?: number[];
+    processedIndices?: number[];
 }
 
 export interface ProcessEventsResult {
@@ -28,6 +44,10 @@ export interface ProcessEventsResult {
     acceptedHashes?: string[];
     acceptedEvents?: GatekeeperEvent[];
     rejectedOperations?: Operation[];
+    rejectedEvents?: GatekeeperEvent[];
+    hasMore?: boolean;
+    capacityDeferred?: number;
+    capacityDeferredHashes?: string[];
 }
 
 export interface VerifyDbResult {
@@ -122,6 +142,7 @@ export interface IndexChangeRecord {
     block?: BlockInfo;
     event?: GatekeeperEvent;
     removed?: boolean;
+    lifecycleVersion?: number;
 }
 
 export interface IndexExportSnapshotRequest {
@@ -136,6 +157,7 @@ export interface IndexExportChangesRequest {
     cursor?: string | null;
     limit?: number;
     includeOperations?: boolean;
+    includeDIDHistories?: boolean;
 }
 
 export type IndexExportRequest = IndexExportSnapshotRequest | IndexExportChangesRequest;
@@ -150,6 +172,7 @@ export interface IndexExportChangesOptions {
     cursor?: string | null;
     limit?: number;
     includeOperations?: boolean;
+    includeDIDHistories?: boolean;
 }
 
 export interface IndexExportDIDRecord {
@@ -199,6 +222,62 @@ export interface IndexExportChangesResponse extends IndexExportBaseResponse {
 
 export type IndexExportResponse = IndexExportSnapshotResponse | IndexExportChangesResponse;
 
+export interface DIDLifecycle {
+    suffix: string;
+    did: string;
+    revision: string;
+    type?: 'agent' | 'asset';
+    expiresAt?: number;
+    controller?: string;
+    unresolved?: boolean;
+    controllerUnknown?: boolean;
+}
+
+export interface ExpirationJob extends DIDLifecycle {
+    dependentCursor?: string;
+}
+
+export interface LifecycleMetadata {
+    version: number;
+    epoch: string;
+    complete: boolean;
+    checkedCursor: string;
+    backfillCursor?: string;
+}
+
+export interface DueDIDCursor {
+    expiresAt: number;
+    suffix: string;
+}
+
+export interface DeleteEventsOptions {
+    epoch: string;
+    revision: string;
+}
+
+export interface ExpirationContinuation {
+    epoch: string;
+    cutoff: number;
+    dueCursor?: DueDIDCursor;
+    jobCursor?: string;
+    dueComplete: boolean;
+    jobsComplete: boolean;
+    next?: 'due' | 'job';
+}
+
+export interface CollectExpiredDIDsOptions {
+    limit?: number;
+    continuation?: ExpirationContinuation;
+}
+
+export interface CollectExpiredDIDsResult {
+    examined: number;
+    expired: number;
+    deferred: number;
+    hasMore: boolean;
+    continuation?: ExpirationContinuation;
+}
+
 export interface GatekeeperDb {
     start(): Promise<void>;
     stop(): Promise<void>;
@@ -208,10 +287,19 @@ export interface GatekeeperDb {
     addEventAndQueue(did: string, event: GatekeeperEvent, queueRegistries: string[]): Promise<void | number>;
     getEvents(did: string): Promise<GatekeeperEvent[]>;
     setEvents(did: string, events: GatekeeperEvent[], options?: SetEventsOptions): Promise<number | void>;
-    deleteEvents(did: string): Promise<void | number>;
+    deleteEvents(did: string, expected?: DeleteEventsOptions): Promise<void | number>;
+    initializeLifecycleIndex(): Promise<void>;
+    getLifecycleMetadata(): Promise<LifecycleMetadata>;
+    getLifecycle(did: string): Promise<DIDLifecycle | null>;
+    getDueDIDs(cutoff: number, limit: number, after?: DueDIDCursor): Promise<DIDLifecycle[]>;
+    getControlledDIDs(controller: string, limit: number, after?: string): Promise<DIDLifecycle[]>;
+    hasUnresolvedLifecycle(): Promise<boolean>;
+    getExpirationJob(suffix: string): Promise<ExpirationJob | null>;
+    getExpirationJobs(limit: number, after?: string): Promise<ExpirationJob[]>;
+    saveExpirationJob(suffix: string, job: ExpirationJob | null): Promise<void>;
     getAllKeys(): Promise<string[]>;
     queueOperation(registry: string, op: Operation): Promise<number>;
-    getQueue(registry: string): Promise<Operation[]>;
+    getQueue(registry: string, limit?: number): Promise<Operation[]>;
     clearQueue(registry: string, batch: Operation[]): Promise<boolean>;
     addBlock(registry: string, blockInfo: BlockInfo): Promise<boolean>;
     getBlock(registry: string, blockId?: BlockId): Promise<BlockInfo | null>;
@@ -244,22 +332,31 @@ export interface ImportEventsResult {
     rejectedOperations?: Operation[];
 }
 
-export interface GatekeeperClientOptions {
+export interface GatekeeperClientOptions extends WaitUntilReadyOptions {
     url?: string;
     console?: typeof console;
-    signal?: AbortSignal;
     timeoutMs?: number;
     waitUntilReady?: boolean;
-    intervalSeconds?: number;
-    chatty?: boolean;
-    becomeChattyAfter?: number;
-    maxRetries?: number;
 }
 
 export interface GetStatusResult {
     uptimeSeconds: number;
-    dids: CheckDIDsResult;
+    eventsQueue: EventQueueStatus;
     memoryUsage: NodeJS.MemoryUsage;
+}
+
+export interface EventQueueStatus {
+    staged: number;
+    pending: number;
+    processing: number;
+    total: number;
+    active: boolean;
+}
+
+export interface StatusRequestOptions {
+    timeoutMs?: number;
+    maxResponseBytes?: number;
+    signal?: AbortSignal;
 }
 
 export interface GatekeeperInterface {
@@ -275,10 +372,10 @@ export interface GatekeeperInterface {
     importDIDs(dids: GatekeeperEvent[][]): Promise<ImportBatchResult>;
     removeDIDs(dids: string[]): Promise<boolean>;
     exportBatch(dids?: string[]): Promise<GatekeeperEvent[]>;
-    importBatch(batch: GatekeeperEvent[]): Promise<ImportBatchResult>;
-    processEvents(): Promise<ProcessEventsResult>;
-    getQueue(registry: string): Promise<Operation[]>;
-    clearQueue(registry: string, events: Operation[] | string[]): Promise<boolean>;
+    importBatch(batch: GatekeeperEvent[], expectedIndexEpoch?: string): Promise<ImportBatchResult>;
+    processEvents(expectedIndexEpoch?: string): Promise<ProcessEventsResult>;
+    getQueue(registry: string, options?: QueueReadOptions): Promise<Operation[]>;
+    clearQueue(registry: string, events: Operation[] | string[], expectedIndexEpoch?: string): Promise<boolean>;
     addData(data: Buffer): Promise<string>;
     getData(cid: string): Promise<Buffer | null>;
     addJSON(json: object): Promise<string>;

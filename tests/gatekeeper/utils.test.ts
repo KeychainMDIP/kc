@@ -3,7 +3,6 @@ import { Operation } from '@mdip/gatekeeper/types';
 import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
 import { compareOrdinals } from '@mdip/common/utils';
-import { ExpectedExceptionError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { isValidDID } from '@mdip/ipfs/utils';
 import TestHelper from './helper.ts';
@@ -35,22 +34,12 @@ beforeEach(async () => {
 
 describe('constructor', () => {
     it('should throw exception on invalid parameters', async () => {
-        try {
-            // @ts-expect-error Testing invalid usage
-            new Gatekeeper();
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: missing options.db');
-        }
+        // @ts-expect-error Testing invalid usage
+        expect(() => new Gatekeeper())
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: missing options.db' }));
 
-        try {
-            new Gatekeeper({ db, ipfs, registries: ['hyperswarm', 'bogus_reg'] });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: registry=bogus_reg');
-        }
+        expect(() => new Gatekeeper({ db, ipfs, registries: ['hyperswarm', 'bogus_reg'] }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: registry=bogus_reg' }));
     });
 });
 
@@ -302,13 +291,8 @@ describe('ipfs disabled', () => {
     });
 
     it('should throw if ipfs is missing when enabled', async () => {
-        try {
-            new Gatekeeper({ db, ipfsEnabled: true });
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid parameter: missing options.ipfs');
-        }
+        expect(() => new Gatekeeper({ db, ipfsEnabled: true }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: missing options.ipfs' }));
     });
 });
 
@@ -447,13 +431,8 @@ describe('Test operation validation errors', () => {
 
         delete doc.didDocument;
 
-        try {
-            await gatekeeper.verifyUpdateOperation(updateOp, doc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: doc.didDocument');
-        }
+        await expect(gatekeeper.verifyUpdateOperation(updateOp, doc))
+            .rejects.toHaveProperty('message', 'Invalid operation: doc.didDocument');
     });
 
     it('update error with missing didDocument', async () => {
@@ -465,13 +444,8 @@ describe('Test operation validation errors', () => {
 
         delete doc.didDocument;
 
-        try {
-            await gatekeeper.verifyUpdateOperation(updateOp, doc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: doc.didDocument');
-        }
+        await expect(gatekeeper.verifyUpdateOperation(updateOp, doc))
+            .rejects.toHaveProperty('message', 'Invalid operation: doc.didDocument');
     });
 
     it('update error with deactivated didDocumentMetadata', async () => {
@@ -483,13 +457,8 @@ describe('Test operation validation errors', () => {
 
         doc.didDocumentMetadata!.deactivated = true;
 
-        try {
-            await gatekeeper.verifyUpdateOperation(updateOp, doc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: DID deactivated');
-        }
+        await expect(gatekeeper.verifyUpdateOperation(updateOp, doc))
+            .rejects.toHaveProperty('message', 'Invalid operation: DID deactivated');
     });
 
     it('update error without verificationMethod', async () => {
@@ -501,13 +470,8 @@ describe('Test operation validation errors', () => {
 
         delete doc.didDocument!.verificationMethod;
 
-        try {
-            await gatekeeper.verifyUpdateOperation(updateOp, doc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: doc.didDocument.verificationMethod');
-        }
+        await expect(gatekeeper.verifyUpdateOperation(updateOp, doc))
+            .rejects.toHaveProperty('message', 'Invalid operation: doc.didDocument.verificationMethod');
     });
 
     it('update error with empty verificationMethod', async () => {
@@ -520,13 +484,8 @@ describe('Test operation validation errors', () => {
 
         delete doc.didDocument!.verificationMethod![0].publicKeyJwk;
 
-        try {
-            await gatekeeper.verifyUpdateOperation(updateOp, doc);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: didDocument missing verificationMethod');
-        }
+        await expect(gatekeeper.verifyUpdateOperation(updateOp, doc))
+            .rejects.toHaveProperty('message', 'Invalid operation: didDocument missing verificationMethod');
     });
 
     it('create error with invalid type', async () => {
@@ -538,13 +497,8 @@ describe('Test operation validation errors', () => {
         // @ts-expect-error Testing invalid value
         assetOp.mdip!.type = "dummy";
 
-        try {
-            await gatekeeper.verifyCreateOperation(assetOp);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: mdip.type=dummy');
-        }
+        await expect(gatekeeper.verifyCreateOperation(assetOp))
+            .rejects.toHaveProperty('message', 'Invalid operation: mdip.type=dummy');
     });
 
     it('create error with invalid signature', async () => {
@@ -552,13 +506,8 @@ describe('Test operation validation errors', () => {
         let agentOp = await helper.createAgentOp(keypair);
         agentOp.mdip!.prefix = "did:dummy";
 
-        try {
-            await gatekeeper.createDID(agentOp);
-            throw new ExpectedExceptionError();
-        }
-        catch (error: any) {
-            expect(error.message).toBe('Invalid operation: signature');
-        }
+        await expect(gatekeeper.createDID(agentOp))
+            .rejects.toHaveProperty('message', 'Invalid operation: signature');
     });
 });
 
@@ -577,23 +526,13 @@ describe('gatekeeper.db', () => {
     });
 
     it('addEvent should throw exception on invalid did', async () => {
-        try {
-            // @ts-expect-error Testing invalid DID
-            await db.addEvent(null);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid DID');
-        }
+        // @ts-expect-error Testing invalid DID
+        await expect(db.addEvent(null)).rejects.toHaveProperty('message', 'Invalid DID');
     });
 
     it('setEvents should throw exception on invalid did', async () => {
-        try {
-            // @ts-expect-error Testing invalid DID
-            await gatekeeper.db.setEvents(null);
-            throw new ExpectedExceptionError();
-        } catch (error: any) {
-            expect(error.message).toBe('Invalid DID');
-        }
+        // @ts-expect-error Testing invalid DID
+        await expect(gatekeeper.db.setEvents(null)).rejects.toHaveProperty('message', 'Invalid DID');
     });
 
     it('getQueue should return empty list invalid registry', async () => {
