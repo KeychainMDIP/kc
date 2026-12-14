@@ -96,6 +96,12 @@ operations by their exact contents. Each Gatekeeper instance retains at most
 temporary allocations require additional memory. Least recently used entries
 are evicted, and a successful database reset clears the cache.
 
+Within one `processEvents()` page, repeated updates to the same DID can reuse
+its history after a successful append. The page has an 8 MiB budget measured
+in serialized UTF-8 JSON. Larger histories fall back to database reads.
+An intervening write or maintenance lock on the same DID invalidates reuse.
+Controller resolution and public reads continue to use the database.
+
 Incoming operation CIDs and signatures are still verified. Explicit database
 audits recompute historical CIDs independently of the import cache.
 

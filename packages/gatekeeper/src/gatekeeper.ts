@@ -140,6 +140,11 @@ export default class Gatekeeper implements GatekeeperInterface {
     private pendingRetryStates = new Map<string, PendingEventRetry>();
     private pendingDependents = new Map<string, Set<string>>();
     private deferredDependencies = new WeakMap<GatekeeperEvent, string[]>();
+    // null reserves a repeated target's first read. Only a committed append can supply a history.
+    private readonly pageHistories = new Map<string, GatekeeperEvent[] | null>();
+    private pageHistoryBytes = 0;
+    private maxPageHistoryBytes = 8 * 1024 * 1024;
+    private pageEvent?: GatekeeperEvent;
     private historicalOperationCids = new Map<string, string>();
     private historicalOperationCidBytes = 0;
     private maxHistoryCidCacheEntries = MAX_HISTORY_CID_CACHE_ENTRIES;
@@ -293,7 +298,7 @@ export default class Gatekeeper implements GatekeeperInterface {
         }
     }
 
-    private async withDidLock<T>(did: string, fn: () => Promise<T>): Promise<T> {
+    private async withDidLock<T>(did: string, fn: (history?: GatekeeperEvent[] | null) => Promise<T>): Promise<T> {
         const key = this.didKey(did);
         const prev = this.didLocks.get(key) ?? Promise.resolve();
         let release: () => void = () => { };
@@ -304,7 +309,10 @@ export default class Gatekeeper implements GatekeeperInterface {
 
         try {
             await prev;
-            return await fn();
+            // Consume under the suffix lock. Intervening writes, including failed GC, invalidate reuse.
+            const history = this.pageHistories.get(key);
+            this.pageHistories.delete(key);
+            return await fn(history);
         } finally {
             release();
             if (this.didLocks.get(key) === current) {
@@ -1470,9 +1478,10 @@ export default class Gatekeeper implements GatekeeperInterface {
                 return ImportStatus.REJECTED;
             }
 
-            return await this.withDidLock(did, () => this.withControllerGraphLock(async () => {
+            return await this.withDidLock(did, history => this.withControllerGraphLock(async () => {
                 const lockedDid = did;
-                const currentEvents = await this.db.getEvents(lockedDid);
+                const reusable = event === this.pageEvent && event.operation.type === 'update' && history !== undefined;
+                const currentEvents = reusable && history ? history : await this.db.getEvents(lockedDid);
 
                 const eventOperationCid = await this.generateCID(event.operation);
                 if (event.opid !== undefined && event.opid !== eventOperationCid) {
@@ -1557,7 +1566,18 @@ export default class Gatekeeper implements GatekeeperInterface {
                     const index = currentEvents.indexOf(idMatch);
 
                     if (index === currentEvents.length - 1) {
-                        await this.mutateDID(lockedDid, () => this.db.addEvent(lockedDid, event));
+                        // Detach the append from the caller before the asynchronous write.
+                        const serialized = reusable ? JSON.stringify(event) : '';
+                        const bytes = serialized ? Buffer.byteLength(serialized) + 1
+                            + (history ? 0 : Buffer.byteLength(JSON.stringify(currentEvents))) : 0;
+                        const retain = bytes > 0 && this.pageHistoryBytes + bytes <= this.maxPageHistoryBytes;
+                        const appended: GatekeeperEvent = retain ? JSON.parse(serialized) : event;
+                        const nextHistory = retain ? [...currentEvents, appended] : undefined;
+                        const written = await this.mutateDID(lockedDid, () => this.db.addEvent(lockedDid, appended));
+                        if (nextHistory && written !== 0) {
+                            this.pageHistoryBytes += bytes;
+                            this.pageHistories.set(this.didKey(lockedDid), nextHistory);
+                        }
                         return ImportStatus.ADDED;
                     }
 
@@ -1657,6 +1677,14 @@ export default class Gatekeeper implements GatekeeperInterface {
                 ])),
             };
 
+            const seen = new Set<string>();
+            for (const { event } of this.stagedEvents) {
+                if (event.operation.type !== 'update' || typeof event.operation.did !== 'string') continue;
+                const key = this.didKey(event.operation.did);
+                if (seen.has(key)) this.pageHistories.set(key, null);
+                seen.add(key);
+            }
+
             let stagedRemaining = this.stagedEvents.length;
             if (this.pendingPassRemaining === 0 && this.pendingEvents.length > 0) {
                 this.pendingPassRemaining = this.pendingEvents.length;
@@ -1723,7 +1751,9 @@ export default class Gatekeeper implements GatekeeperInterface {
                 attemptedBytes += entry.bytes;
 
                 const attemptRevision = this.mutationRevision;
+                this.pageEvent = entry.event;
                 const status = await this.importEvent(entry.event);
+                this.pageEvent = undefined;
                 processingEntry = undefined;
                 if (status === ImportStatus.ADDED || status === ImportStatus.MERGED) {
                     terminalEntries.push({
@@ -1910,6 +1940,9 @@ export default class Gatekeeper implements GatekeeperInterface {
             throw error;
         }
         finally {
+            this.pageEvent = undefined;
+            this.pageHistories.clear();
+            this.pageHistoryBytes = 0;
             this.isProcessingEvents = false;
         }
     }

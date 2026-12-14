@@ -1,7 +1,7 @@
 import CipherNode from '@mdip/cipher/node';
 import Gatekeeper from '@mdip/gatekeeper';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory.ts';
-import { Operation } from '@mdip/gatekeeper/types';
+import { GatekeeperDb, GatekeeperEvent, Operation } from '@mdip/gatekeeper/types';
 import { copyJSON } from '@mdip/common/utils';
 import HeliaClient from '@mdip/ipfs/helia';
 import { jest } from '@jest/globals';
@@ -300,6 +300,132 @@ describe('import history reuse', () => {
             didDocument: { verificationMethod: [{ publicKeyJwk: newestKeys.publicJwk }] },
             didDocumentMetadata: { version: '3', confirmed: false },
         });
+    });
+});
+
+describe('queued update history reuse', () => {
+    async function updates() {
+        const keys = cipher.generateRandomJwk();
+        const did = await gatekeeper.createDID(await helper.createAgentOp(keys, { registry: 'hyperswarm' }));
+        const doc = await gatekeeper.resolveDID(did);
+        const events: GatekeeperEvent[] = [];
+        for (const step of [1, 2, 3]) {
+            const operation = await helper.createUpdateOp(keys, did,
+                { ...doc, didDocumentData: { step, text: 'é' } },
+                { mockPrevid: events.at(-1)?.opid });
+            events.push({
+                registry: 'hyperswarm', time: operation.signature!.signed, ordinal: [step], operation,
+                did, opid: await gatekeeper.generateCID(operation),
+            });
+        }
+        return { did, events, keys };
+    }
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('reuses interleaved targets across aliases only within a page', async () => {
+        const a = await updates();
+        const b = await updates();
+        const aliased = { ...a.events[1], did: a.did.replace('did:test:', 'did:mdip:') };
+        const read = jest.spyOn(db, 'getEvents');
+        await gatekeeper.importBatch([a.events[0], b.events[0], aliased, b.events[1]]);
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ added: 4, rejected: 0, pending: 0 });
+        expect(read.mock.calls).toEqual([[a.did], [b.did]]);
+        await gatekeeper.importBatch([a.events[2]]);
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ added: 1 });
+        expect(read).toHaveBeenCalledTimes(3);
+        expect((await gatekeeper.exportDID(a.did)).slice(1)).toEqual([a.events[0], aliased, a.events[2]]);
+    });
+
+    it.each([0, 1])('bounds reuse at %i bytes below the first UTF-8 history size', async shortfall => {
+        const a = await updates();
+        const b = await updates();
+        const gk = new Gatekeeper({ db, ipfsEnabled: false, console: mockConsole });
+        const [anchor] = await gk.exportDID(a.did);
+        anchor.opid = await gk.generateCID(anchor.operation);
+        // @ts-expect-error Exercise the first append at and just beyond the byte budget.
+        gk.maxPageHistoryBytes = Buffer.byteLength(JSON.stringify([anchor, a.events[0]])) - shortfall;
+        const read = jest.spyOn(db, 'getEvents');
+        await gk.importBatch([a.events[0], b.events[0], a.events[1], b.events[1], a.events[2]]);
+        await expect(gk.processEvents()).resolves.toMatchObject({ added: 5, pending: 0 });
+        expect(read.mock.calls).toEqual(shortfall
+            ? [[a.did], [b.did], [a.did], [b.did], [a.did]]
+            : [[a.did], [b.did], [b.did], [a.did]]);
+    });
+
+    it('checks the latest key even if the caller changes a previous event after its append', async () => {
+        const { did, keys } = await updates();
+        const next = cipher.generateRandomJwk();
+        const doc = await gatekeeper.resolveDID(did);
+        doc.didDocument!.verificationMethod![0].publicKeyJwk = next.publicJwk;
+        const rotation = await helper.createUpdateOp(keys, did, doc);
+        // Mutating the caller's rotation below must leave this old-key signature intact.
+        const stale = await helper.createUpdateOp(keys, did, copyJSON(doc), { mockPrevid: await gatekeeper.generateCID(rotation) });
+        const original = gatekeeper.importEvent.bind(gatekeeper);
+        jest.spyOn(gatekeeper, 'importEvent').mockImplementationOnce(async event => {
+            const result = await original(event);
+            event.operation.doc!.didDocument!.verificationMethod![0].publicKeyJwk = keys.publicJwk;
+            return result;
+        });
+        const read = jest.spyOn(db, 'getEvents');
+        await gatekeeper.importBatch([rotation, stale].map(operation => ({
+            registry: 'hyperswarm', time: operation.signature!.signed, operation,
+        })));
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ added: 1, rejected: 1 });
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(await gatekeeper.exportDID(did)).toHaveLength(2);
+    });
+
+    it('invalidates after a removal through another prefix, even if storage reports a late error', async () => {
+        const { did, events } = await updates();
+        const original = gatekeeper.importEvent.bind(gatekeeper);
+        const remove = db.deleteEvents.bind(db);
+        jest.spyOn(db, 'deleteEvents').mockImplementationOnce(async target => {
+            await remove(target);
+            throw new Error('lost acknowledgement');
+        });
+        jest.spyOn(gatekeeper, 'importEvent').mockImplementationOnce(async event => {
+            const result = await original(event);
+            await expect(gatekeeper.removeDIDs([did.replace('did:test:', 'did:mdip:')])).rejects.toThrow('lost acknowledgement');
+            return result;
+        });
+        await gatekeeper.importBatch(events.slice(0, 2));
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ added: 1, pending: 1 });
+        await expect(gatekeeper.exportDID(did)).resolves.toEqual([]);
+    });
+
+    it('discards the cached tail after a native reorg', async () => {
+        const { did, events, keys } = await updates();
+        const doc = await gatekeeper.resolveDID(did);
+        doc.didDocumentData = { replacement: true };
+        const operation = await helper.createUpdateOp(keys, did, doc);
+        const replacement = { ...events[0], operation, opid: await gatekeeper.generateCID(operation), ordinal: [0] };
+        const read = jest.spyOn(db, 'getEvents');
+        await gatekeeper.importBatch([events[0], replacement, events[1]]);
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ added: 2, pending: 1 });
+        expect(read).toHaveBeenCalledTimes(2);
+        expect((await gatekeeper.exportDID(did)).slice(1)).toEqual([replacement]);
+    });
+
+    it('does not reuse an append when the adapter reports zero writes', async () => {
+        const { did, events } = await updates();
+        jest.spyOn(db as GatekeeperDb, 'addEvent').mockResolvedValueOnce(0);
+        await gatekeeper.importBatch(events.slice(0, 2));
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ pending: 1 });
+        expect(await gatekeeper.exportDID(did)).toHaveLength(1);
+    });
+
+    it('rereads committed updates after a failed processing page', async () => {
+        const { did, events } = await updates();
+        const add = db.addEvent.bind(db);
+        jest.spyOn(db, 'addEvent').mockImplementationOnce(add).mockImplementationOnce(async (target, event) => {
+            await add(target, event);
+            throw new Error('lost acknowledgement');
+        });
+        await gatekeeper.importBatch(events);
+        await expect(gatekeeper.processEvents()).rejects.toThrow('lost acknowledgement');
+        await expect(gatekeeper.processEvents()).resolves.toMatchObject({ added: 1, merged: 2, pending: 0 });
+        expect((await gatekeeper.exportDID(did)).slice(1)).toEqual(events);
     });
 });
 
