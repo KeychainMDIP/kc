@@ -85,6 +85,10 @@ Java consumers before that rollout: older Java clients reject the new status
 field. Upgrade importers and mediators before overlap so inconclusive admissions
 are replayed.
 
+For the first upgrade to incremental DID resolution, update the writer before
+the fixed readers. The writer adds the nullable `chain_confirmed` column at
+startup. Existing histories need no backfill, database reset or manual SQL.
+
 Start the replacement while the current writer is still running. Startup waits
 for admitted reads and writes, validates the coordination and lifecycle state,
 then commits the new owner. The old process remains ready and serves consistent

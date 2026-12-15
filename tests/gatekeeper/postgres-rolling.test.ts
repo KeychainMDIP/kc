@@ -133,6 +133,115 @@ describePostgres('Gatekeeper PostgreSQL rolling coordination', () => {
         expect(deleted.mdip?.validUntil).toBe('2099-01-01T00:00:00Z');
     });
 
+    it('upgrades a populated writer in place before admitting upgraded readers', async () => {
+        const old = await open();
+        const did = 'did:test:z1';
+        const anchor = event('z1');
+        await old.withWrite(() => old.addEventAndQueue(did, anchor, ['hyperswarm']));
+        const before = await old.exportIndexSnapshot();
+        await raw.query('ALTER TABLE gatekeeper_events DROP COLUMN chain_confirmed');
+
+        await expect(open(namespace, false, true)).rejects.toThrow('Start the Gatekeeper writer');
+        expect(await old.getRole()).toBe('writer');
+        const writer = await open();
+        const reader = await open(namespace, false, true);
+        expect(await old.getRole()).toBe('reader');
+        expect(await writer.getRole()).toBe('writer');
+        expect(await reader.exportIndexSnapshot()).toEqual(before);
+        expect(await reader.readHead(did)).toMatchObject({ confirmed: null, anchor, tip: anchor });
+        expect(await writer.getQueue('hyperswarm')).toEqual([anchor.operation]);
+        const { rows } = await raw.query("SELECT value::jsonb->'version' AS version FROM gatekeeper_metadata WHERE key = 'coordination'");
+        expect(rows).toEqual([{ version: 1 }]);
+    });
+
+    it('refuses an unsafe confirmation default before reset or reader startup', async () => {
+        const writer = await open();
+        await writer.addEvent('did:test:z1', event('z1'));
+        await raw.query('ALTER TABLE gatekeeper_events ALTER COLUMN chain_confirmed SET DEFAULT false');
+        await expect(open(namespace, true)).rejects.toThrow('chain_confirmed');
+        await expect(open(namespace, false, true)).rejects.toThrow('chain_confirmed');
+        expect(await writer.getRole()).toBe('writer');
+        expect(await writer.getEvents('did:test:z1')).toHaveLength(1);
+    });
+
+    it('reads the actual latest row across snapshots, replacements, raw writes and restart', async () => {
+        const writer = await open();
+        const reader = await open(namespace, false, true);
+        const other = await open(namespace + '_other');
+        const anchor = event('z1');
+        const did = anchor.did!;
+        const update = { ...anchor, operation: { type: 'update' as const, did } };
+        expect(await reader.readHead(did)).toBeNull();
+        await writer.addEvent(did, anchor);
+        const first = (await reader.readHead(did))!;
+        expect(first).toMatchObject({ token: { seq: 0 }, confirmed: null, anchor, tip: anchor });
+        await writer.appendWithConfirmation(did, update, [], true, first.token);
+        // @ts-expect-error A JavaScript caller must not turn a stale append into an unchecked write.
+        await expect(writer.appendWithConfirmation(did, update, [], null, first.token)).rejects.toThrow(TypeError);
+        const second = (await reader.readHead('did:mdip:z1'))!;
+        expect(second).toMatchObject({ token: { seq: 1 }, confirmed: true, anchor, tip: update });
+        expect(await other.readHead(did)).toBeNull();
+        const local = { ...update, registry: 'hyperswarm' };
+        await writer.appendWithConfirmation(did, local, ['hyperswarm'], false, second.token);
+        expect(await writer.getQueue('hyperswarm')).toEqual([local.operation]);
+        expect(await writer.getEvents(did)).toEqual([anchor, update, local]);
+        const replacement = await open();
+        const third = (await replacement.readHead(did))!;
+        expect(third).toMatchObject({ token: { seq: 2 }, confirmed: false, anchor, tip: local });
+        for (const db of [reader, writer]) {
+            await expect(db.appendWithConfirmation(did, update, [], true, third.token))
+                .rejects.toBeInstanceOf(GatekeeperReadOnlyError);
+        }
+        await reader.withRead(async () => {
+            expect(await reader.readHead(did)).toEqual(third);
+            await replacement.setEvents(did, [anchor, update, update]);
+            expect(await reader.readHead(did)).toEqual(third);
+        });
+        expect(await reader.readHead(did)).toMatchObject({ confirmed: null, tip: update });
+        await replacement.addEvent(did, local);
+        expect(await reader.readHead(did)).toMatchObject({ token: { seq: 3 }, confirmed: null, tip: local });
+        await replacement.resetDb();
+        expect(await reader.readHead(did)).toBeNull();
+    });
+
+    it('discards stale appends and rolls back publication together with the event', async () => {
+        const writer = await open();
+        const anchor = event('z1');
+        const did = anchor.did!;
+        const update = { ...anchor, operation: { type: 'update' as const, did } };
+        await writer.setEvents(did, [anchor, update]);
+
+        const state = () => Promise.all([
+            writer.getEvents(did), writer.getLifecycle(did), writer.getQueue('hyperswarm'),
+            writer.exportIndexChanges({ includeOperations: true }),
+        ]);
+        for (const change of [
+            () => writer.setEvents(did, [{ ...anchor, registry: 'hyperswarm' }, update]),
+            () => writer.addEvent(did, update),
+            () => writer.deleteEvents(did),
+        ]) {
+            const head = (await writer.readHead(did))!;
+            await change();
+            const before = await state();
+            await expect(writer.appendWithConfirmation(did, update, ['hyperswarm'], true, head.token))
+                .rejects.toBeInstanceOf(GatekeeperDatabaseUnavailableError);
+            expect(await state()).toEqual(before);
+        }
+        expect(await writer.readHead(did)).toBeNull();
+        await writer.addEvent(did, anchor);
+        const first = (await writer.readHead(did))!;
+        const before = await state();
+        await raw.query("ALTER TABLE gatekeeper_queue ADD CHECK (id <> 'hyperswarm')");
+        await expect(writer.appendWithConfirmation(did, update, ['hyperswarm'], false, first.token))
+            .rejects.toMatchObject({ code: '23514' });
+        expect(await state()).toEqual(before);
+        await writer.appendWithConfirmation(did, update, [], true, first.token);
+        const { epoch } = await writer.getLifecycleMetadata();
+        const { revision } = (await writer.getLifecycle(did))!;
+        expect(await writer.deleteEvents(did, { epoch, revision })).toBe(2);
+        expect(await writer.readHead(did)).toBeNull();
+    });
+
     it('hands write ownership to the new instance while the old instance remains a reader', async () => {
         const a = await open();
         await a.withWrite(() => a.addEvent('did:test:z1', event('z1')));
@@ -200,12 +309,15 @@ describePostgres('Gatekeeper PostgreSQL rolling coordination', () => {
 
     it('waits for admitted writer work before takeover', async () => {
         const a = await open();
+        const did = 'did:test:z1';
         const entered = deferred();
         const resume = deferred();
         const writing = a.withWrite(async () => {
+            await a.addEvent(did, event('z1'));
+            const head = (await a.readHead(did))!;
             entered.resolve();
             await resume.promise;
-            await a.addEvent('did:test:z1', event('z1'));
+            await a.appendWithConfirmation(did, { ...head.tip, operation: { type: 'update', did } }, [], true, head.token);
         });
         await entered.promise;
 
@@ -218,7 +330,8 @@ describePostgres('Gatekeeper PostgreSQL rolling coordination', () => {
 
         resume.resolve();
         await Promise.all([writing, takeover]);
-        expect(await b.withRead(() => b.getEvents('did:test:z1'))).toHaveLength(1);
+        expect(await b.withRead(() => b.getEvents(did))).toHaveLength(2);
+        expect((await b.readHead(did))?.confirmed).toBe(true);
     });
 
     it('does not claim ownership when shutdown cancels a queued takeover', async () => {
