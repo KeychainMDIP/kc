@@ -2,6 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { jest } from '@jest/globals';
 import { Pool } from 'pg';
+import CipherNode from '@mdip/cipher/node';
+import Gatekeeper, { resolveDIDFromEvents } from '@mdip/gatekeeper';
+import TestHelper from './helper.ts';
 import DbPostgres, {
     GatekeeperDatabaseUnavailableError,
     GatekeeperReadOnlyError,
@@ -66,6 +69,69 @@ describePostgres('Gatekeeper PostgreSQL rolling coordination', () => {
         await adapter.start(reset);
         return adapter;
     }
+
+    it('matches replay through legacy edits, local publication, confirmation and deletion', async () => {
+        const writer = await open();
+        const reader = await open(namespace, false, true);
+        const gatekeeper = new Gatekeeper({ db: writer, ipfsEnabled: false });
+        const replica = new Gatekeeper({ db: reader, ipfsEnabled: false });
+        const cipher = new CipherNode();
+        const helper = new TestHelper(gatekeeper, cipher);
+        const keys = cipher.generateRandomJwk();
+        const create = await helper.createAgentOp(keys, { registry: 'hyperswarm', prefix: 'did:test' });
+        const did = await gatekeeper.generateDID(create);
+        const first = { registry: 'hyperswarm', time: create.created!, operation: create };
+        await expect(writer.withWrite(() => gatekeeper.importEvent(first))).resolves.toBe('added');
+
+        async function check(version: number, confirmed: boolean) {
+            const events = await writer.getEvents(did);
+            expect(events).toHaveLength(version);
+            const versionId = await gatekeeper.generateCID(events.at(-1)!.operation);
+            const actual = await reader.withRead(() => replica.resolveDID(did));
+            const replay = await resolveDIDFromEvents({
+                did, events,
+                now: () => new Date(actual.didResolutionMetadata!.retrieved!),
+            });
+            expect(actual).toStrictEqual(replay);
+            expect(actual.didDocumentMetadata).toMatchObject({
+                version: String(version), canonicalId: did, confirmed, versionId,
+            });
+            return actual;
+        }
+
+        const initial = await check(1, true);
+        initial.didDocumentData = { legacy: true };
+        const legacy = await helper.createUpdateOp(keys, did, initial, { excludePrevid: true });
+        await expect(writer.withWrite(() => gatekeeper.importEvent({
+            operation: legacy, registry: 'hyperswarm', time: legacy.signature!.signed,
+        }))).resolves.toBe('added');
+        const second = await check(2, true);
+        second.didDocumentData = { local: true };
+        second.mdip!.validUntil = '2099-01-01T00:00:00Z';
+        const local = await helper.createUpdateOp(keys, did, second);
+        await expect(writer.withWrite(() => gatekeeper.updateDID(local))).resolves.toBe(true);
+        expect(await writer.getQueue('hyperswarm')).toEqual([local]);
+        const third = await check(3, false);
+        third.didDocumentData = { latest: true };
+        const update = await helper.createUpdateOp(keys, did, third);
+        const linked = { operation: update, registry: 'hyperswarm', time: '2020-01-01T00:00:00Z' };
+        await expect(writer.withWrite(() => gatekeeper.importEvent(linked))).resolves.toBe('added');
+        expect((await check(4, false)).didDocumentData).toEqual({ latest: true });
+        expect((await replica.resolveDID(did, { confirm: true })).didDocumentMetadata?.version).toBe('2');
+        expect((await replica.resolveDID(did, { versionSequence: 3 })).didDocumentData).toEqual({ local: true });
+        await expect(writer.withWrite(() => gatekeeper.importEvent(linked))).resolves.toBe('merged');
+        expect((await writer.exportIndexChanges({ includeOperations: true })).operations).toHaveLength(4);
+
+        await expect(writer.withWrite(() => gatekeeper.importEvent({
+            operation: local, registry: 'hyperswarm', time: local.signature!.signed,
+        }))).resolves.toBe('added');
+        await check(4, true);
+        const deletion = await helper.createDeleteOp(keys, did);
+        await expect(writer.withWrite(() => gatekeeper.deleteDID(deletion))).resolves.toBe(true);
+        const deleted = await check(5, false);
+        expect(deleted.didDocumentMetadata?.deactivated).toBe(true);
+        expect(deleted.mdip?.validUntil).toBe('2099-01-01T00:00:00Z');
+    });
 
     it('hands write ownership to the new instance while the old instance remains a reader', async () => {
         const a = await open();
