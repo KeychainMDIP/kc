@@ -24,6 +24,10 @@ function hasNameOption(args) {
     return args.some(arg => NAME_OPTIONS.has(arg) || arg.startsWith('--name='));
 }
 
+function isLegacyV0(obj) {
+    return !!obj && !obj.version && !!obj.seed?.hdkey && typeof obj.seed.mnemonic === 'string';
+}
+
 function splitCommandArgs(args) {
     const options = [];
     const operands = [];
@@ -161,34 +165,60 @@ program
 
 program
     .command('backup-wallet-file <file>')
-    .description('Backup wallet to file')
+    .description('Backup wallet bundle to file')
     .action(async (file) => {
-        const wallet = await keymaster.exportEncryptedWallet();
-        fs.writeFileSync(file, JSON.stringify(wallet, null, 4));
-        console.log(UPDATE_OK);
+        try {
+            const bundle = await keymaster.exportWalletBundle();
+            fs.writeFileSync(file, JSON.stringify(bundle, null, 4));
+            console.log(UPDATE_OK);
+        }
+        catch (error) {
+            console.error(error.error || error);
+        }
     });
 
 program
     .command('restore-wallet-file <file>')
-    .description('Restore wallet from backup file')
+    .description('Restore wallet bundle from backup file')
     .action(async (file) => {
-        const contents = fs.readFileSync(file).toString();
-        const wallet = JSON.parse(contents);
-        const ok = await keymaster.saveWallet(wallet, true);
-        console.log(ok ? UPDATE_OK : UPDATE_FAILED);
+        try {
+            const contents = fs.readFileSync(file).toString();
+            const wallet = JSON.parse(contents);
+
+            if (wallet?.type === 'mdip-wallet-bundle' && wallet?.version === 1) {
+                await keymaster.importWalletBundle(wallet);
+                console.log(UPDATE_OK);
+                return;
+            }
+
+            if (!isLegacyV0(wallet) && wallet?.version !== 1) {
+                throw new Error('Unsupported wallet backup format. Expected an mdip-wallet-bundle or legacy v0/v1 wallet.');
+            }
+
+            const ok = await keymaster.saveWallet(wallet, true);
+            console.log(ok ? UPDATE_OK : UPDATE_FAILED);
+        }
+        catch (error) {
+            console.error(error.error || error);
+        }
     });
 
 program
     .command('show-mnemonic')
     .description('Show recovery phrase for wallet')
     .action(async () => {
-        const mnenomic = await keymaster.decryptMnemonic();
-        console.log(mnenomic);
+        try {
+            const mnemonic = await keymaster.decryptMnemonic();
+            console.log(mnemonic);
+        }
+        catch (error) {
+            console.error(error.error || error);
+        }
     });
 
 program
     .command('backup-wallet-did')
-    .description('Backup wallet to encrypted DID and seed bank')
+    .description('Backup wallet metadata to DID')
     .action(async () => {
         const did = await keymaster.backupWallet();
         console.log(did);
@@ -196,7 +226,7 @@ program
 
 program
     .command('recover-wallet-did [did]')
-    .description('Recover wallet from seed bank or encrypted DID')
+    .description('Recover wallet metadata from backup DID')
     .action(async (did) => {
         const wallet = await keymaster.recoverWallet(did);
         console.log(JSON.stringify(wallet, null, 4));

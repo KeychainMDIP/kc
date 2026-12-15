@@ -3,19 +3,19 @@ import Keymaster from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
-import { ExpectedExceptionError, UnknownIDError } from '@mdip/common/errors';
+import { UnknownIDError } from '@mdip/common/errors';
 import HeliaClient from '@mdip/ipfs/helia';
 import { MdipDocument } from "@mdip/gatekeeper/types";
+import { createTestKeymaster } from './testUtils.ts';
 import { copyJSON } from '@mdip/common/utils';
 import { jest } from '@jest/globals';
 
 let ipfs: HeliaClient;
 let gatekeeper: Gatekeeper;
-let wallet: WalletJsonMemory;
+let store: WalletJsonMemory;
+let walletProvider: any;
 let cipher: CipherNode;
 let keymaster: Keymaster;
-
-const PASSPHRASE = 'passphrase';
 
 beforeAll(async () => {
     ipfs = new HeliaClient();
@@ -31,9 +31,8 @@ afterAll(async () => {
 beforeEach(() => {
     const db = new DbJsonMemory('test');
     gatekeeper = new Gatekeeper({ db, ipfs, registries: ['local', 'hyperswarm', 'TFTC'] });
-    wallet = new WalletJsonMemory();
     cipher = new CipherNode();
-    keymaster = new Keymaster({ gatekeeper, wallet, cipher, passphrase: PASSPHRASE });
+    ({ keymaster, store, walletProvider } = createTestKeymaster(gatekeeper, cipher));
 });
 
 describe('constructor', () => {
@@ -43,40 +42,36 @@ describe('constructor', () => {
             .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.gatekeeper' }));
 
         // @ts-expect-error Testing invalid usage, missing gatekeeper arg
-        expect(() => new Keymaster({ wallet, cipher, passphrase: PASSPHRASE }))
+        expect(() => new Keymaster({ store, walletProvider, cipher }))
             .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.gatekeeper' }));
 
-        // @ts-expect-error Testing invalid usage, missing wallet arg
-        expect(() => new Keymaster({ gatekeeper, cipher, passphrase: PASSPHRASE }))
-            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.wallet' }));
+        // @ts-expect-error Testing invalid usage, missing store arg
+        expect(() => new Keymaster({ gatekeeper, walletProvider, cipher }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.store' }));
 
         // @ts-expect-error Testing invalid usage, missing cipher arg
-        expect(() => new Keymaster({ gatekeeper, wallet, passphrase: PASSPHRASE }))
+        expect(() => new Keymaster({ gatekeeper, store, walletProvider }))
             .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.cipher' }));
 
         // @ts-expect-error Testing invalid usage, invalid gatekeeper arg
-        expect(() => new Keymaster({ gatekeeper: {}, wallet, cipher, passphrase: PASSPHRASE }))
+        expect(() => new Keymaster({ gatekeeper: {}, store, walletProvider, cipher }))
             .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.gatekeeper' }));
 
-        // @ts-expect-error Testing invalid usage, invalid wallet arg
-        expect(() => new Keymaster({ gatekeeper, wallet: {}, cipher, passphrase: PASSPHRASE }))
-            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.wallet' }));
+        // @ts-expect-error Testing invalid usage, invalid store arg
+        expect(() => new Keymaster({ gatekeeper, store: {}, walletProvider, cipher }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.store' }));
+
+        // @ts-expect-error Testing invalid usage, invalid wallet provider arg
+        expect(() => new Keymaster({ gatekeeper, store, walletProvider: {}, cipher }))
+            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.walletProvider' }));
 
         // @ts-expect-error Testing invalid usage, invalid cipher arg
-        expect(() => new Keymaster({ gatekeeper, wallet, cipher: {}, passphrase: PASSPHRASE }))
+        expect(() => new Keymaster({ gatekeeper, store, walletProvider, cipher: {} }))
             .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.cipher' }));
 
         // @ts-expect-error Testing invalid usage, invalid search arg
-        expect(() => new Keymaster({ gatekeeper, wallet, cipher, search: {}, passphrase: PASSPHRASE }))
+        expect(() => new Keymaster({ gatekeeper, store, walletProvider, cipher, search: {} }))
             .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.search' }));
-
-        // @ts-expect-error Testing invalid usage, missing passphrase arg
-        expect(() => new Keymaster({ gatekeeper, wallet, cipher }))
-            .toThrow(expect.objectContaining({ message: 'Invalid parameter: options.passphrase' }));
-
-        // Cover the ExpectedExceptionError class for completeness
-        expect(() => new Keymaster({ gatekeeper, wallet, cipher, passphrase: PASSPHRASE })).not.toThrow();
-        expect(new ExpectedExceptionError().message).toBe('Expected to throw an exception');
     });
 });
 
@@ -346,7 +341,39 @@ describe('rotateKeys', () => {
         await keymaster.createId('Alice', { registry: 'TFTC' });
         await keymaster.rotateKeys();
 
+        const before = await walletProvider.backupWallet();
         await expect(keymaster.rotateKeys()).rejects.toHaveProperty('message', 'Keymaster: Cannot rotate keys');
+
+        const after = await walletProvider.backupWallet();
+        const wallet = await keymaster.loadWallet();
+        expect(before.keys['hd:0'].currentIndex).toBe(1);
+        expect(after.keys['hd:0'].currentIndex).toBe(1);
+        expect(wallet.ids.Alice.keyRef).toBe('hd:0#1');
+    });
+
+    it('should retry a failed DID update with the same next key', async () => {
+        const alice = await keymaster.createId('Alice', { registry: 'local' });
+        jest.spyOn(gatekeeper, 'updateDID').mockResolvedValueOnce(false);
+
+        await expect(keymaster.rotateKeys()).rejects.toThrow('Keymaster: Cannot rotate keys');
+
+        let wallet = await keymaster.loadWallet();
+        let provider = await walletProvider.backupWallet();
+        expect(wallet.ids.Alice.keyRef).toBe('hd:0#0');
+        expect(provider.keys['hd:0'].currentIndex).toBe(1);
+
+        await keymaster.rotateKeys();
+
+        wallet = await keymaster.loadWallet();
+        provider = await walletProvider.backupWallet();
+        const doc = await keymaster.resolveDID(alice);
+        const publicJwk = keymaster.getPublicKeyJwk(doc);
+        const msgHash = cipher.hashJSON({ test: 'rotation retry' });
+        const signature = await walletProvider.signDigest(wallet.ids.Alice.keyRef, msgHash);
+
+        expect(wallet.ids.Alice.keyRef).toBe('hd:0#1');
+        expect(provider.keys['hd:0'].currentIndex).toBe(1);
+        expect(cipher.verifySig(msgHash, signature, publicJwk)).toBe(true);
     });
 });
 

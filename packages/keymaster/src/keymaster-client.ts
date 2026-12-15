@@ -21,6 +21,7 @@ import {
     IssueCredentialsOptions,
     KeymasterClientOptions,
     KeymasterInterface,
+    MdipWalletBundle,
     NoticeMessage,
     Poll,
     PublishChallengeReceiptOptions,
@@ -29,7 +30,6 @@ import {
     ViewPollResult,
     WaitUntilReadyOptions,
     WalletFile,
-    WalletEncFile,
 } from './types.js'
 
 import { Buffer } from 'buffer';
@@ -128,13 +128,28 @@ export default class KeymasterClient implements KeymasterInterface {
         return result.wallet;
     }
 
-    async backupWallet(): Promise<boolean> {
+    async decryptMnemonic(): Promise<string> {
+        const result = await requestData(() => this.axios.get(`${this.API}/wallet/mnemonic`));
+        return result.mnemonic;
+    }
+
+    async backupWallet(): Promise<string> {
         const result = await requestData(() => this.axios.post(`${this.API}/wallet/backup`));
-        return result.ok;
+        return result.did;
     }
 
     async recoverWallet(did?: string): Promise<WalletFile> {
         const result = await requestData(() => this.axios.post(`${this.API}/wallet/recover`, { did }));
+        return result.wallet;
+    }
+
+    async exportWalletBundle(): Promise<MdipWalletBundle> {
+        const result = await requestData(() => this.axios.get(`${this.API}/wallet/bundle`));
+        return result.bundle;
+    }
+
+    async importWalletBundle(bundle: MdipWalletBundle): Promise<WalletFile> {
+        const result = await requestData(() => this.axios.put(`${this.API}/wallet/bundle`, { bundle }));
         return result.wallet;
     }
 
@@ -146,11 +161,6 @@ export default class KeymasterClient implements KeymasterInterface {
     async fixWallet(): Promise<FixWalletResult> {
         const result = await requestData(() => this.axios.post(`${this.API}/wallet/fix`));
         return result.fix;
-    }
-
-    async decryptMnemonic(): Promise<string> {
-        const result = await requestData(() => this.axios.get(`${this.API}/wallet/mnemonic`));
-        return result.mnemonic;
     }
 
     async listRegistries(): Promise<string[]> {
@@ -943,10 +953,5 @@ export default class KeymasterClient implements KeymasterInterface {
     async refreshNotices(): Promise<boolean> {
         const result = await requestData(() => this.axios.post(`${this.API}/notices/refresh`));
         return result.ok;
-    }
-
-    async exportEncryptedWallet(): Promise<WalletEncFile> {
-        const result = await requestData(() => this.axios.get(`${this.API}/export/wallet/encrypted`));
-        return result.wallet;
     }
 }

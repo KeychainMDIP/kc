@@ -2,9 +2,9 @@ proc reset_test_wallet {} {
     global timeout
     spawn bash kc new-wallet
     expect {
-        -re {"version"\s*:\s*1} { send_user "\n✅ Wallet Reset Complete!\n" }
+        -re {"version"\s*:\s*2} { send_user "\n✅ Wallet Reset Complete!\n" }
         timeout { error "Wallet reset timed out" }
-        eof { error "Wallet reset finished without a version 1 wallet" }
+        eof { error "Wallet reset finished without a version 2 wallet" }
     }
 }
 
