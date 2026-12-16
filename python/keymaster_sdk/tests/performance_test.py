@@ -11,6 +11,8 @@ def main():
 
     try:
         ready = keymaster.is_ready()
+        if not ready:
+            raise SystemExit("Keymaster is not ready")
         print(f"Keymaster is ready: {ready}")
 
         currentId = keymaster.get_current_id()
@@ -39,7 +41,7 @@ def main():
             print(json.dumps(vc, indent=4))
 
     except Exception as e:
-        print(f"Error: {e}")
+        raise SystemExit(f"Error: {e}") from e
 
 if __name__ == "__main__":
     main()
