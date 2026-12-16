@@ -64,6 +64,7 @@ import {
     EcdsaJwkPublic,
 } from '@mdip/cipher/types';
 import { isValidDID } from '@mdip/ipfs/utils';
+import { copyCredentialDids } from './credential-selection.js';
 import { copyJSON } from '@mdip/common/utils';
 import { decMnemonic, encMnemonic } from "./encryption.js";
 
@@ -2207,17 +2208,19 @@ export default class Keymaster implements KeymasterInterface {
             issuers?: string[]
         },
         now: number,
-        holder: string
-    ): Promise<string | undefined> {
+        holder: string,
+        selectedDid: string | null
+    ): Promise<{ did: string; hash: string } | undefined> {
         const id = await this.fetchIdInfo(holder);
-
-        if (!id.held) {
+        const held = id.held ?? [];
+        if (selectedDid !== null && !held.includes(selectedDid)) {
             return;
         }
 
-        for (let did of id.held) {
+        for (const did of selectedDid === null ? held : [selectedDid]) {
             try {
-                const doc = await this.decryptJSONFor(did, id.did);
+                const plaintext = await this.decryptMessageFor(did, id.did);
+                const doc: unknown = JSON.parse(plaintext);
 
                 if (!this.isVerifiableCredential(doc)) {
                     continue;
@@ -2246,7 +2249,7 @@ export default class Keymaster implements KeymasterInterface {
                     continue;
                 }
 
-                return did;
+                return { did, hash: this.cipher.hashMessage(plaintext) };
             }
             catch {
                 // Not encrypted, so can't be a VC
@@ -2258,6 +2261,8 @@ export default class Keymaster implements KeymasterInterface {
         challengeDID: string,
         options: CreateResponseOptions = {}
     ): Promise<string> {
+        const selectedDids = copyCredentialDids(options.credentialDids) ?? [];
+
         const responder = await this.fetchIdInfo();
         let { retries = 0, delay = 1000 } = options;
 
@@ -2304,28 +2309,41 @@ export default class Keymaster implements KeymasterInterface {
 
         // TBD check challenge isValid for expired?
 
-        const matches = [];
+        const credentials = challenge.credentials || [];
+        if (selectedDids.length > credentials.length) {
+            throw new InvalidParameterError('credentialDids');
+        }
+
+        const matches: { did: string; hash: string }[] = [];
         const now = Date.now();
 
-        if (challenge.credentials) {
-            for (let credential of challenge.credentials) {
-                const vc = await this.findMatchingCredential(credential, now, responder.did);
+        for (const [index, credential] of credentials.entries()) {
+            const selectedDid = index < selectedDids.length ? selectedDids[index] : null;
+            if (selectedDid !== null && !isValidDID(selectedDid)) {
+                throw new InvalidParameterError(`credentialDids[${index}]`);
+            }
 
-                if (vc) {
-                    matches.push(vc);
-                }
+            const vc = await this.findMatchingCredential(credential, now, responder.did, selectedDid);
+            if (vc) {
+                matches.push(vc);
+            } else if (selectedDid !== null) {
+                throw new InvalidParameterError(`credentialDids[${index}]`);
             }
         }
 
         const pairs = [];
 
-        for (let vcDid of matches) {
-            const plaintext = await this.decryptMessageFor(vcDid, responder.did);
-            const vpDid = await this.encryptMessageFor(plaintext, requestor, responder.did, { ...options, includeHash: false });
-            pairs.push({ vc: vcDid, vp: vpDid });
+        for (const { did, hash } of matches) {
+            // Do not present a revoked credential or a version we did not validate.
+            const current = await this.decryptMessageFor(did, responder.did);
+            if (this.cipher.hashMessage(current) !== hash) {
+                throw new KeymasterError('Credential changed during response creation');
+            }
+            const vpDid = await this.encryptMessageFor(current, requestor, responder.did, { ...options, includeHash: false });
+            pairs.push({ vc: did, vp: vpDid });
         }
 
-        const requested = challenge.credentials?.length ?? 0;
+        const requested = credentials.length;
         const fulfilled = matches.length;
         const match = (requested === fulfilled);
         const responseNonce = this.cipher.generateRandomSalt();

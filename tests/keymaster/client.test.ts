@@ -1344,6 +1344,24 @@ describe('createResponse', () => {
         expect(did).toStrictEqual(mockResponse);
     });
 
+    it('forwards credential selections by position', async () => {
+        const options = { credentialDids: [null, 'did:mock:credential'] };
+        const request = nock(KeymasterURL)
+            .post(Endpoints.response, { challenge: mockChallenge, options })
+            .reply(200, { did: mockResponse });
+
+        const keymaster = await KeymasterClient.create({ url: KeymasterURL });
+        await expect(keymaster.createResponse(mockChallenge, options)).resolves.toBe(mockResponse);
+        expect(request.isDone()).toBe(true);
+    });
+
+    it('rejects a sparse selection instead of sending null for automatic selection', async () => {
+        const keymaster = await KeymasterClient.create({ url: KeymasterURL });
+        const credentialDids = new Array<string>(1);
+        await expect(keymaster.createResponse(mockChallenge, { credentialDids }))
+            .rejects.toHaveProperty('detail', 'credentialDids[0]');
+    });
+
     it('should throw exception on createResponse server error', async () => {
         nock(KeymasterURL)
             .post(Endpoints.response)

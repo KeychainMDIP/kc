@@ -141,6 +141,8 @@ export interface CreateResponseOptions {
     validUntil?: string;
     retries?: number;
     delay?: number;
+    /** Held credential DID per challenge request; null or an omitted trailing entry selects automatically. */
+    credentialDids?: (string | null)[];
 }
 
 export interface ChallengeReceipt {

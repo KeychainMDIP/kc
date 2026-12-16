@@ -1159,37 +1159,50 @@ public class Keymaster {
             throw new IllegalArgumentException("requestor undefined");
         }
 
-        java.util.List<String> matches = new java.util.ArrayList<>();
-        long now = NOW_SUPPLIER.get().toEpochMilli();
         Object credentialsObj = challenge.get("credentials");
-        if (credentialsObj instanceof java.util.List<?>) {
+        List<?> credentials = credentialsObj instanceof List<?> ? (List<?>) credentialsObj : List.of();
+        List<String> credentialDids = effective.credentialDids == null ? List.of() : effective.credentialDids;
+        if (credentialDids.size() > credentials.size()) {
+            throw new IllegalArgumentException("Invalid parameter: credentialDids");
+        }
+
+        List<CredentialMatch> matches = new ArrayList<>();
+        long now = NOW_SUPPLIER.get().toEpochMilli();
+        for (int index = 0; index < credentials.size(); index++) {
+            String selectedDid = index < credentialDids.size() ? credentialDids.get(index) : null;
+            Object item = credentials.get(index);
+            if (selectedDid != null && (!isValidDID(selectedDid) || !(item instanceof Map<?, ?>))) {
+                throw new IllegalArgumentException("Invalid parameter: credentialDids[" + index + "]");
+            }
+            if (!(item instanceof Map<?, ?>)) {
+                continue;
+            }
             @SuppressWarnings("unchecked")
-            java.util.List<Object> credentials = (java.util.List<Object>) credentialsObj;
-            for (Object item : credentials) {
-                if (!(item instanceof java.util.Map<?, ?>)) {
-                    continue;
-                }
-                @SuppressWarnings("unchecked")
-                java.util.Map<String, Object> spec = (java.util.Map<String, Object>) item;
-                String match = findMatchingCredential(spec, responder, now);
-                if (match != null) {
-                    matches.add(match);
-                }
+            Map<String, Object> spec = (Map<String, Object>) item;
+            CredentialMatch match = findMatchingCredential(spec, responder, now, selectedDid);
+            if (match != null) {
+                matches.add(match);
+            } else if (selectedDid != null) {
+                throw new IllegalArgumentException("Invalid parameter: credentialDids[" + index + "]");
             }
         }
 
         java.util.List<java.util.Map<String, Object>> pairs = new java.util.ArrayList<>();
-        for (String vcDid : matches) {
-            String plaintext = decryptMessageFor(vcDid, responder);
+        for (CredentialMatch credential : matches) {
+            // Do not present a revoked credential or a version we did not validate.
+            String current = decryptMessageFor(credential.did, responder);
+            if (!credential.hash.equals(crypto.hashMessage(current))) {
+                throw new IllegalStateException("Credential changed during response creation");
+            }
             effective.includeHash = false;
-            String vpDid = encryptMessageFor(plaintext, requestor, responder, effective);
+            String vpDid = encryptMessageFor(current, requestor, responder, effective);
             java.util.Map<String, Object> pair = new java.util.LinkedHashMap<>();
-            pair.put("vc", vcDid);
+            pair.put("vc", credential.did);
             pair.put("vp", vpDid);
             pairs.add(pair);
         }
 
-        int requested = credentialsObj instanceof java.util.List<?> ? ((java.util.List<?>) credentialsObj).size() : 0;
+        int requested = credentials.size();
         int fulfilled = matches.size();
         boolean match = requested == fulfilled;
 
@@ -2080,15 +2093,26 @@ public class Keymaster {
         return null;
     }
 
-    private String findMatchingCredential(java.util.Map<String, Object> credential, String holder, long now) {
+    private static final class CredentialMatch {
+        private final String did;
+        private final String hash;
+
+        private CredentialMatch(String did, String hash) {
+            this.did = did;
+            this.hash = hash;
+        }
+    }
+
+    private CredentialMatch findMatchingCredential(Map<String, Object> credential, String holder, long now, String selectedDid) {
         IDInfo id = fetchIdInfo(holder);
-        if (id.held == null) {
+        if (id.held == null || selectedDid != null && !id.held.contains(selectedDid)) {
             return null;
         }
 
-        for (String did : id.held) {
+        for (String did : selectedDid == null ? id.held : List.of(selectedDid)) {
             try {
-                Object docObj = decryptJsonFor(did, id.did);
+                String plaintext = decryptMessageFor(did, id.did);
+                Object docObj = parseEncryptedJson(plaintext);
                 if (!isVerifiableCredential(docObj)) {
                     continue;
                 }
@@ -2123,7 +2147,7 @@ public class Keymaster {
                     continue;
                 }
 
-                return did;
+                return new CredentialMatch(did, crypto.hashMessage(plaintext));
             } catch (Exception ignored) {
                 // Not encrypted or not a VC.
             }

@@ -1386,6 +1386,23 @@ v1router.post('/challenge', async (req, res) => {
  *                     type: integer
  *                     description: Milliseconds to wait between retries.
  *                     default: 1000
+ *                   credentialDids:
+ *                     type: array
+ *                     description: |
+ *                       Each position selects a credential for the corresponding entry in `challenge.credentials`, even when a schema is repeated.
+ *                       For example, `[null, chosenCredentialDid]` selects automatically for the first request and uses the chosen DID for the second.
+ *
+ *                       A `null` or omitted trailing entry selects the first valid match in wallet order; it does not skip the request.
+ *                       Omit the option to select automatically for all requests. The array cannot be longer than the challenge's credential list.
+ *
+ *                       An explicit credential DID must be held by the responder and pass the subject, schema, issuer, validity and signature checks.
+ *                       An invalid selection returns `400` rather than substituting another credential.
+ *
+ *                       Upgrade the Keymaster server before relying on this option, including when calling `KeymasterClient.createResponse()`.
+ *                       Older servers ignore `credentialDids` and may present a different credential.
+ *                     items:
+ *                       type: string
+ *                       nullable: true
  *                   encryptForSender:
  *                     type: boolean
  *                     description: Whether to include an encrypted copy for the sender (the responding party). Defaults to true.
