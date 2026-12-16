@@ -1,4 +1,4 @@
-import React, {useEffect, useState} from "react";
+import React, {useEffect, useRef, useState} from "react";
 import {
     Autocomplete,
     Box,
@@ -30,6 +30,7 @@ import { useVariablesContext } from "../contexts/VariablesProvider";
 import { useUIContext } from "../contexts/UIContext";
 import { useSnackbar } from "../contexts/SnackbarProvider";
 import PollResultsModal from "../modals/PollResultsModal";
+import { buildPollNotice, isPollVoter } from "@mdip/keymaster";
 import {NoticeMessage, Poll, PollResults} from "@mdip/keymaster/types";
 import TextInputModal from "../modals/TextInputModal";
 import WarningModal from "../modals/WarningModal";
@@ -79,6 +80,7 @@ const PollsTab: React.FC = () => {
     const [renameOldName, setRenameOldName] = useState<string>("");
     const [removeOpen, setRemoveOpen]   = useState(false);
     const [removeName, setRemoveName]   = useState<string>("");
+    const pollRequest = useRef(0);
     const [canVote, setCanVote] = useState<boolean>(false);
     const [eligiblePolls, setEligiblePolls] = useState<Record<string, boolean>>({});
 
@@ -90,28 +92,28 @@ const PollsTab: React.FC = () => {
             return;
         }
 
+        let cancelled = false;
         (async () => {
             const map: Record<string, boolean> = {};
 
             for (const name of pollList) {
                 const did = nameList[name];
                 try {
-                    const poll= await keymaster.getPoll(did);
-                    if (!poll) {
-                        map[name] = false;
-                        continue;
-                    }
-                    const group  = await keymaster.getGroup(poll.roster);
-                    map[name] = !!group?.members?.includes(currentDID);
+                    const poll = await keymaster.getPoll(did);
+                    map[name] = !!poll && await isPollVoter(keymaster, poll.roster, currentDID);
                 } catch {
                     map[name] = false;
                 }
             }
-            setEligiblePolls(map);
+            if (!cancelled) {
+                setEligiblePolls(map);
+            }
         })();
+        return () => { cancelled = true; };
     }, [pollList, nameList, keymaster, currentDID]);
 
     function clearPollList() {
+        pollRequest.current++;
         setSelectedPollName("");
         setSelectedPollDesc("");
         setPollOptions([]);
@@ -225,32 +227,35 @@ const PollsTab: React.FC = () => {
             return;
         }
         const name = event.target.value;
+        const request = ++pollRequest.current;
         setSelectedPollName(name);
         setSelectedPollDesc("");
+        setPollOptions([]);
+        setPollDeadline(null);
         setSelectedOptionIdx(0);
+        setCanVote(false);
         setSpoil(false);
         setHasVoted(false);
         setLastBallotDid("");
         setBallotSent(false);
         setPollController("");
+        setPollResults(null);
+        setPollPublished(false);
         try {
             const did = nameList[name] ?? "";
             if (did) {
                 const poll = await keymaster.getPoll(did);
+                const didDoc = await keymaster.resolveDID(did);
+                const eligible = !!poll && await isPollVoter(keymaster, poll.roster, currentDID);
+                if (request !== pollRequest.current) {
+                    return;
+                }
+
                 setSelectedPollDesc(poll?.description ?? "");
                 setPollOptions(poll?.options ?? []);
                 setPollDeadline(poll?.deadline ? new Date(poll.deadline) : null);
-
-                const didDoc = await keymaster.resolveDID(did);
-                if (didDoc) {
-                    setPollController(didDoc.didDocument?.controller ?? "");
-                }
-
-                if (poll) {
-                    const group = await keymaster.getGroup(poll.roster);
-                    const eligible = !!group?.members?.includes(currentDID);
-                    setCanVote(eligible);
-                }
+                setPollController(didDoc?.didDocument?.controller ?? "");
+                setCanVote(eligible);
 
                 if (poll?.results) {
                     setPollResults(poll.results);
@@ -265,8 +270,9 @@ const PollsTab: React.FC = () => {
                 }
             }
         } catch (error: any) {
-            setError(error);
-            setPollOptions([]);
+            if (request === pollRequest.current) {
+                setError(error);
+            }
         }
     };
 
@@ -275,21 +281,22 @@ const PollsTab: React.FC = () => {
             return;
         }
         try {
+            const request = pollRequest.current;
             const voteVal = selectedOptionIdx + 1;
             const ballotDid = await keymaster.votePoll(
                 selectedPollDid,
                 voteVal,
                 spoil ? { spoil: true } : undefined
             );
-            setLastBallotDid(ballotDid);
-            setHasVoted(true);
-            if (currentDID && pollController && currentDID === pollController) {
-                setBallotSent(true);
-                await keymaster.updatePoll(ballotDid);
-                setSuccess("Poll updated");
-            } else {
-                setBallotSent(false);
-                setSuccess("Ballot created");
+            const isOwner = !!currentDID && currentDID === pollController;
+            if (isOwner && !await keymaster.updatePoll(ballotDid)) {
+                return setError("Poll update failed. Please try again.");
+            }
+            if (request === pollRequest.current) {
+                setBallotSent(isOwner);
+                setLastBallotDid(ballotDid);
+                setHasVoted(true);
+                setSuccess(isOwner ? "Poll updated" : "Ballot created");
             }
 
         } catch (error: any) {
@@ -325,19 +332,18 @@ const PollsTab: React.FC = () => {
         }
 
         try {
-            if (pollPublished) {
-                await keymaster.unpublishPoll(selectedPollDid);
-                setPollPublished(false);
-                setPollResults(null);
-                setSuccess("Poll unpublished");
-            } else {
-                await keymaster.publishPoll(selectedPollDid);
-                const poll = await keymaster.getPoll(selectedPollDid);
-                if (poll?.results) {
-                    setPollResults(poll.results);
-                }
-                setPollPublished(true);
-                setSuccess("Poll published");
+            const request = pollRequest.current;
+            const saved = pollPublished
+                ? await keymaster.unpublishPoll(selectedPollDid)
+                : await keymaster.publishPoll(selectedPollDid);
+            if (!saved) {
+                return setError("Poll update failed. Please try again.");
+            }
+            const poll = pollPublished ? null : await keymaster.getPoll(selectedPollDid);
+            if (request === pollRequest.current) {
+                setPollPublished(!pollPublished);
+                setPollResults(poll?.results ?? null);
+                setSuccess(pollPublished ? "Poll unpublished" : "Poll published");
             }
         } catch (error: any) {
             setError(error);
@@ -365,13 +371,8 @@ const PollsTab: React.FC = () => {
         }
 
         try {
-            const group = await keymaster.getGroup(nameList[rosterDid] ?? rosterDid);
-            if (!group || group.members.length === 0) {
-                setError("Group not found or empty");
-                return;
-            }
+            const message = await buildPollNotice(keymaster, createdPollDid);
             const validUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-            const message: NoticeMessage = { to: group.members, dids: [createdPollDid] };
             const noticeDid = await keymaster.createNotice(message, {
                 registry: "hyperswarm",
                 validUntil,
@@ -565,7 +566,7 @@ const PollsTab: React.FC = () => {
                             size="large"
                             onClick={handleSendPoll}
                             fullWidth
-                            disabled={!createdPollDid || pollNoticeSent || !rosterDid}
+                            disabled={!createdPollDid || pollNoticeSent}
                         >
                             Send
                         </Button>

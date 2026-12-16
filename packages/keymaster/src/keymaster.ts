@@ -66,7 +66,10 @@ import {
 import { isValidDID } from '@mdip/ipfs/utils';
 import { copyCredentialDids } from './credential-selection.js';
 import { copyJSON } from '@mdip/common/utils';
+import { groupFromDocument, isPollVoter, resolvePollRoster } from './groups.js';
 import { decMnemonic, encMnemonic } from "./encryption.js";
+
+export { buildPollNotice, isPollVoter } from './groups.js';
 
 const DefaultSchema = {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -2659,21 +2662,7 @@ export default class Keymaster implements KeymasterInterface {
 
     private async resolveGroupDocument(id: string): Promise<{ doc: MdipDocument; group: Group | null }> {
         const doc = await this.resolveDID(id);
-        const asset = doc.didDocument?.controller && !doc.didDocumentMetadata?.deactivated
-            ? doc.didDocumentData
-            : null;
-        if (!asset) {
-            return { doc, group: null };
-        }
-
-        // TEMP during did:test, return old version groups
-        const castOldAsset = asset as Group;
-        if (castOldAsset.members) {
-            return { doc, group: castOldAsset };
-        }
-
-        const castAsset = asset as { group?: Group };
-        return { doc, group: castAsset.group ?? null };
+        return { doc, group: groupFromDocument(doc) };
     }
 
     async getGroup(id: string): Promise<Group | null> {
@@ -2991,14 +2980,15 @@ export default class Keymaster implements KeymasterInterface {
 
         const wallet = await this.loadWallet();
 
+        let roster: string;
         try {
-            const isValidGroup = await this.testGroup(poll.roster);
-
-            if (!isValidGroup) {
-                throw new InvalidParameterError('poll.roster');
-            }
+            roster = await this.lookupDID(poll.roster);
         }
         catch {
+            throw new InvalidParameterError('poll.roster');
+        }
+
+        if (!isValidDID(roster) || !await this.testGroup(roster)) {
             throw new InvalidParameterError('poll.roster');
         }
 
@@ -3018,7 +3008,7 @@ export default class Keymaster implements KeymasterInterface {
         }
 
         const owner = await this.fetchIdInfo(undefined, wallet);
-        return this.createAssetFor({ poll }, owner.did, options);
+        return this.createAssetFor({ poll: { ...poll, roster } }, owner.did, options);
     }
 
     async getPoll(id: string): Promise<Poll | null> {
@@ -3036,6 +3026,13 @@ export default class Keymaster implements KeymasterInterface {
         }
 
         return castAsset.poll;
+    }
+
+    private savePoll(doc: MdipDocument, poll: Poll): Promise<boolean> {
+        const data = doc.didDocumentData as Record<string, unknown>;
+        // Match getPoll's legacy top-level layout, including when removing results.
+        doc.didDocumentData = data?.options ? poll : { ...data, poll };
+        return this.updateDID(doc);
     }
 
     async testPoll(id: string): Promise<boolean> {
@@ -3065,7 +3062,15 @@ export default class Keymaster implements KeymasterInterface {
 
     async viewPoll(pollId: string): Promise<ViewPollResult> {
         const viewer = await this.fetchIdInfo();
-        return this.viewPollFor(pollId, viewer.did);
+        return this.viewPollFor(await this.lookupDID(pollId), viewer.did);
+    }
+
+    private validateBallotVote(vote: unknown, poll: Poll): number {
+        if (typeof vote !== 'number' || !Number.isInteger(vote) || vote < 0 || vote > poll.options.length) {
+            throw new InvalidParameterError('ballot.vote');
+        }
+
+        return vote;
     }
 
     private async viewPollFor(pollId: string, viewer: string): Promise<ViewPollResult> {
@@ -3083,20 +3088,21 @@ export default class Keymaster implements KeymasterInterface {
         }
 
         const voteExpired = Date.now() > new Date(poll.deadline).getTime();
-        const isEligible = await this.testGroup(poll.roster, id.did);
         const doc = await this.resolveDID(pollId);
+        const isOwner = doc.didDocument?.controller === id.did;
+        const voters = isOwner ? await resolvePollRoster(this, poll.roster) : undefined;
 
         const view: ViewPollResult = {
             description: poll.description,
             options: poll.options,
             deadline: poll.deadline,
-            isOwner: (doc.didDocument?.controller === id.did),
-            isEligible: isEligible,
+            isOwner,
+            isEligible: voters ? voters.has(id.did) : await isPollVoter(this, poll.roster, id.did),
             voteExpired: voteExpired,
             hasVoted: hasVoted,
         };
 
-        if (id.did === doc.didDocument?.controller) {
+        if (voters) {
             let voted = 0;
 
             const results: PollResults = {
@@ -3118,24 +3124,31 @@ export default class Keymaster implements KeymasterInterface {
                 });
             }
 
-            for (let voter in poll.ballots) {
+            for (const voter in poll.ballots) {
+                if (!voters.has(voter)) {
+                    continue;
+                }
                 const ballot = poll.ballots[voter];
-                const decrypted = await this.decryptJSONFor(ballot.ballot, id.did);
-                const vote = (decrypted as { vote: number }).vote;
+                const decrypted = await this.decryptJSONFor(ballot.ballot, id.did) as { poll: string; vote: unknown } | null;
+                // A voter can update the encrypted asset after its ballot was accepted.
+                if (!decrypted || !isValidDID(decrypted.poll) ||
+                    !doc.didDocument?.id || !this.didMatch(decrypted.poll, doc.didDocument.id)) {
+                    throw new InvalidParameterError('ballot');
+                }
+                const vote = this.validateBallotVote(decrypted.vote, poll);
                 if (results.ballots) {
                     results.ballots.push({
                         ...ballot,
                         voter,
                         vote,
-                        option: poll.options[vote - 1],
+                        option: results.tally[vote].option,
                     });
                 }
                 voted += 1;
                 results.tally[vote].count += 1;
             }
 
-            const roster = await this.getGroup(poll.roster);
-            const total = roster!.members.length;
+            const total = voters.size;
 
             results.votes = {
                 eligible: total,
@@ -3160,12 +3173,12 @@ export default class Keymaster implements KeymasterInterface {
         const id = await this.fetchIdInfo();
         const didPoll = await this.lookupDID(pollId);
         const doc = await this.resolveDID(didPoll);
-        const poll = await this.getPoll(pollId);
+        const poll = await this.getPoll(didPoll);
         if (!poll) {
             throw new InvalidParameterError('pollId');
         }
 
-        const eligible = await this.testGroup(poll.roster, id.did);
+        const eligible = await isPollVoter(this, poll.roster, id.did);
         const expired = Date.now() > new Date(poll.deadline).getTime();
         const owner = doc.didDocument?.controller;
 
@@ -3215,14 +3228,14 @@ export default class Keymaster implements KeymasterInterface {
         const id = await this.fetchIdInfo(owner);
 
         const didBallot = await this.lookupDID(ballot);
-        const docBallot = await this.resolveDID(ballot);
+        const docBallot = await this.resolveDID(didBallot);
         const didVoter = docBallot.didDocument!.controller!;
         let dataBallot: { poll: string; vote: number };
 
         try {
             dataBallot = await this.decryptJSONFor(didBallot, id.did) as { poll: string; vote: number };
 
-            if (!dataBallot.poll || !dataBallot.vote) {
+            if (!isValidDID(dataBallot.poll)) {
                 throw new InvalidParameterError('ballot');
             }
         }
@@ -3243,7 +3256,7 @@ export default class Keymaster implements KeymasterInterface {
             throw new InvalidParameterError('only owner can update a poll');
         }
 
-        const eligible = await this.testGroup(poll.roster, didVoter);
+        const eligible = await isPollVoter(this, poll.roster, didVoter);
 
         if (!eligible) {
             throw new InvalidParameterError('voter not in roster');
@@ -3255,12 +3268,7 @@ export default class Keymaster implements KeymasterInterface {
             throw new InvalidParameterError('poll has expired');
         }
 
-        const max = poll.options.length;
-        const vote = dataBallot.vote;
-
-        if (!vote || vote < 0 || vote > max) {
-            throw new InvalidParameterError('ballot.vote');
-        }
+        this.validateBallotVote(dataBallot.vote, poll);
 
         if (!poll.ballots) {
             poll.ballots = {};
@@ -3271,7 +3279,7 @@ export default class Keymaster implements KeymasterInterface {
             received: new Date().toISOString(),
         };
 
-        return this.updateAsset(didPoll, { poll });
+        return this.savePoll(docPoll, poll);
     }
 
     async publishPoll(
@@ -3291,13 +3299,13 @@ export default class Keymaster implements KeymasterInterface {
 
         const id = await this.fetchIdInfo(ownerDid);
         const doc = await this.resolveDID(pollId);
-        const owner = doc.didDocument?.controller;
+        const didPoll = doc.didDocument?.id;
 
-        if (id.did !== owner) {
+        if (!didPoll || id.did !== doc.didDocument?.controller) {
             throw new InvalidParameterError('only owner can publish a poll');
         }
 
-        const view = await this.viewPollFor(pollId, id.did);
+        const view = await this.viewPollFor(didPoll, id.did);
 
         if (!view.results?.final) {
             throw new InvalidParameterError('poll not final');
@@ -3307,7 +3315,7 @@ export default class Keymaster implements KeymasterInterface {
             delete view.results.ballots;
         }
 
-        const poll = await this.getPoll(pollId);
+        const poll = await this.getPoll(didPoll);
 
         if (!poll) {
             throw new InvalidParameterError(pollId);
@@ -3315,19 +3323,19 @@ export default class Keymaster implements KeymasterInterface {
 
         poll.results = view.results;
 
-        return this.updateAsset(pollId, { poll });
+        return this.savePoll(doc, poll);
     }
 
     async unpublishPoll(pollId: string): Promise<boolean> {
         const id = await this.fetchIdInfo();
         const doc = await this.resolveDID(pollId);
-        const owner = doc.didDocument?.controller;
+        const didPoll = doc.didDocument?.id;
 
-        if (id.did !== owner) {
+        if (!didPoll || id.did !== doc.didDocument?.controller) {
             throw new InvalidParameterError(pollId);
         }
 
-        const poll = await this.getPoll(pollId);
+        const poll = await this.getPoll(didPoll);
 
         if (!poll) {
             throw new InvalidParameterError(pollId);
@@ -3335,7 +3343,7 @@ export default class Keymaster implements KeymasterInterface {
 
         delete poll.results;
 
-        return this.updateAsset(pollId, { poll });
+        return this.savePoll(doc, poll);
     }
 
     async createGroupVault(options: GroupVaultOptions = {}): Promise<string> {
