@@ -3,6 +3,9 @@ import requests
 import json
 
 
+_UNSET = object()
+
+
 class KeymasterError(Exception):
     """An error occurred while communicating with the Keymaster API."""
 
@@ -443,8 +446,10 @@ def create_response(challenge, options=None):
     return response["did"]
 
 
-def verify_response(response, options=None, publish=True):
-    options = {**(options or {}), "publish": publish}
+def verify_response(response, options=None, publish=_UNSET):
+    options = {"publish": True, **(options or {})}
+    if publish is not _UNSET:
+        options["publish"] = publish
     response = proxy_request(
         "POST",
         f"{_keymaster_api}/response/verify",

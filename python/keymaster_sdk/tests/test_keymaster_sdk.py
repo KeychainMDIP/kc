@@ -466,6 +466,61 @@ def test_challenge_response():
     assert_equal(response["responder"], bob_id)
 
 
+@pytest.mark.parametrize(
+    "args, kwargs, expected_publish",
+    [
+        ((), {}, True),
+        (({"retries": 0},), {}, True),
+        ((None, False), {}, False),
+        (({"publish": False},), {}, False),
+        (({"publish": True},), {}, True),
+        ((), {"publish": False}, False),
+        (({"publish": True, "retries": 0}, False), {}, False),
+        (({"publish": False, "delay": 10},), {"publish": True}, True),
+    ],
+)
+def test_verify_response_publish_option(args, kwargs, expected_publish, mock_send):
+    original = deepcopy(args)
+    keymaster.verify_response("did:test:response", *args, **kwargs)
+
+    request = mock_send.call_args.args[0]
+    options = original[0] if original and original[0] is not None else {}
+    assert json.loads(request.body) == {
+        "response": "did:test:response",
+        "options": {**options, "publish": expected_publish},
+    }
+    assert args == original
+
+
+def test_verify_response_receipt_publication():
+    holder = generate_id()
+    holder_id = keymaster.create_id(holder, local_options)
+    requester = generate_id()
+    requester_id = keymaster.create_id(requester, local_options)
+    schema = keymaster.create_schema(None, local_options)
+    bound = keymaster.bind_credential(schema, holder_id)
+    credential = keymaster.issue_credential(bound, local_options)
+    challenge = keymaster.create_challenge(
+        {"credentials": [{"schema": schema, "issuers": [requester_id]}]},
+        local_options,
+    )
+
+    keymaster.set_current_id(holder)
+    assert keymaster.accept_credential(credential)
+    response = keymaster.create_response(challenge, local_options)
+
+    keymaster.set_current_id(requester)
+    before = set(keymaster.list_assets())
+    assert keymaster.verify_response(response, {"publish": False})["match"] is True
+    assert set(keymaster.list_assets()) == before
+
+    assert keymaster.verify_response(response)["match"] is True
+    (receipt_did,) = set(keymaster.list_assets()) - before
+    receipt = keymaster.resolve_asset(receipt_did)["challengeReceipt"]
+    assert receipt["schemaDid"] == schema
+    assert receipt["requesterDid"] == requester_id
+
+
 def test_groups():
     alice = generate_id()
     alice_id = keymaster.create_id(alice, local_options)
