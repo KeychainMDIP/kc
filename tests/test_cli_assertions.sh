@@ -14,7 +14,20 @@ echo 'set timeout 1' >> cli-tests/cli-helpers.tcl
 cat > kc <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
-    new-wallet) echo '{"version":1}' ;;
+    new-wallet|create-wallet|show-wallet)
+        wallet='{"version":1,"seed":{"mnemonicEnc":{"salt":"s","iv":"i","data":"d"}},"counter":0,"ids":{}}'
+        if [[ $1 == new-wallet ]]; then
+            echo "$wallet"
+        else
+            case "$scenario" in
+                null) echo '{"seed": null}' ;;
+                missing) jq 'del(.seed.mnemonicEnc.iv)' <<< "$wallet" ;;
+                stale) jq '.seed.mnemonicEnc.data = "other"' <<< "$wallet" ;;
+                malformed) echo "${wallet%?}" ;;
+                multiple) printf '%s\n' "$wallet" "$wallet" ;;
+                *) echo "$wallet" ;;
+            esac
+        fi ;;
     create-id)
         echo "$4" > alias
         if [[ $scenario != empty-setup ]]; then echo did:test:123; fi ;;
@@ -84,3 +97,10 @@ check_case remove_name success --ci-redis 0
 for mode in --local --ci-json --ci-redis; do
     check_case list_dids success "$mode" 0
 done
+
+for scenario in null missing malformed multiple stale; do
+    check_case show_wallet "$scenario" --ci-json 1
+done
+check_case show_wallet success --ci-json 0
+check_case create_wallet stale --ci-json 1
+check_case create_wallet success --ci-json 0
