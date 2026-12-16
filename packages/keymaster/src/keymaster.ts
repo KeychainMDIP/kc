@@ -3010,6 +3010,13 @@ export default class Keymaster implements KeymasterInterface {
         return castAsset.poll;
     }
 
+    private savePoll(doc: MdipDocument, poll: Poll): Promise<boolean> {
+        const data = doc.didDocumentData as Record<string, unknown>;
+        // Match getPoll's legacy top-level layout, including when removing results.
+        doc.didDocumentData = data?.options ? poll : { ...data, poll };
+        return this.updateDID(doc);
+    }
+
     async testPoll(id: string): Promise<boolean> {
         try {
             const poll = await this.getPoll(id);
@@ -3037,7 +3044,7 @@ export default class Keymaster implements KeymasterInterface {
 
     async viewPoll(pollId: string): Promise<ViewPollResult> {
         const viewer = await this.fetchIdInfo();
-        return this.viewPollFor(pollId, viewer.did);
+        return this.viewPollFor(await this.lookupDID(pollId), viewer.did);
     }
 
     private validateBallotVote(vote: unknown, poll: Poll): number {
@@ -3148,7 +3155,7 @@ export default class Keymaster implements KeymasterInterface {
         const id = await this.fetchIdInfo();
         const didPoll = await this.lookupDID(pollId);
         const doc = await this.resolveDID(didPoll);
-        const poll = await this.getPoll(pollId);
+        const poll = await this.getPoll(didPoll);
         if (!poll) {
             throw new InvalidParameterError('pollId');
         }
@@ -3203,7 +3210,7 @@ export default class Keymaster implements KeymasterInterface {
         const id = await this.fetchIdInfo(owner);
 
         const didBallot = await this.lookupDID(ballot);
-        const docBallot = await this.resolveDID(ballot);
+        const docBallot = await this.resolveDID(didBallot);
         const didVoter = docBallot.didDocument!.controller!;
         let dataBallot: { poll: string; vote: number };
 
@@ -3254,7 +3261,7 @@ export default class Keymaster implements KeymasterInterface {
             received: new Date().toISOString(),
         };
 
-        return this.updateAsset(didPoll, { poll });
+        return this.savePoll(docPoll, poll);
     }
 
     async publishPoll(
@@ -3274,13 +3281,13 @@ export default class Keymaster implements KeymasterInterface {
 
         const id = await this.fetchIdInfo(ownerDid);
         const doc = await this.resolveDID(pollId);
-        const owner = doc.didDocument?.controller;
+        const didPoll = doc.didDocument?.id;
 
-        if (id.did !== owner) {
+        if (!didPoll || id.did !== doc.didDocument?.controller) {
             throw new InvalidParameterError('only owner can publish a poll');
         }
 
-        const view = await this.viewPollFor(pollId, id.did);
+        const view = await this.viewPollFor(didPoll, id.did);
 
         if (!view.results?.final) {
             throw new InvalidParameterError('poll not final');
@@ -3290,7 +3297,7 @@ export default class Keymaster implements KeymasterInterface {
             delete view.results.ballots;
         }
 
-        const poll = await this.getPoll(pollId);
+        const poll = await this.getPoll(didPoll);
 
         if (!poll) {
             throw new InvalidParameterError(pollId);
@@ -3298,19 +3305,19 @@ export default class Keymaster implements KeymasterInterface {
 
         poll.results = view.results;
 
-        return this.updateAsset(pollId, { poll });
+        return this.savePoll(doc, poll);
     }
 
     async unpublishPoll(pollId: string): Promise<boolean> {
         const id = await this.fetchIdInfo();
         const doc = await this.resolveDID(pollId);
-        const owner = doc.didDocument?.controller;
+        const didPoll = doc.didDocument?.id;
 
-        if (id.did !== owner) {
+        if (!didPoll || id.did !== doc.didDocument?.controller) {
             throw new InvalidParameterError(pollId);
         }
 
-        const poll = await this.getPoll(pollId);
+        const poll = await this.getPoll(didPoll);
 
         if (!poll) {
             throw new InvalidParameterError(pollId);
@@ -3318,7 +3325,7 @@ export default class Keymaster implements KeymasterInterface {
 
         delete poll.results;
 
-        return this.updateAsset(pollId, { poll });
+        return this.savePoll(doc, poll);
     }
 
     async createGroupVault(options: GroupVaultOptions = {}): Promise<string> {

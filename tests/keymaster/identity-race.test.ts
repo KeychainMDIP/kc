@@ -370,6 +370,54 @@ describe('current identity changes during operations', () => {
         expect((await keymaster.fetchIdInfo('Owner')).did).toBe(owner);
     });
 
+    it('keeps the poll and voter tied to the first lookup of a changing alias', async () => {
+        const owner = await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, owner);
+        const poll = await keymaster.createPoll({ ...await keymaster.pollTemplate(), roster });
+        await keymaster.createId('Other');
+        const other = await keymaster.createPoll({
+            ...await keymaster.pollTemplate(), roster: await keymaster.createGroup('Empty'),
+        });
+        await keymaster.setCurrentId('Owner');
+        await keymaster.addName('selected', other);
+
+        // Each operation starts with the original mapping. A second lookup sees the new one.
+        const lookup = jest.spyOn(keymaster, 'lookupDID');
+        lookup.mockResolvedValueOnce(poll);
+        expect((await keymaster.viewPoll('selected')).isOwner).toBe(true);
+        lookup.mockResolvedValueOnce(poll);
+        const ballot = await keymaster.votePoll('selected', 1);
+        lookup.mockResolvedValueOnce(ballot);
+        await expect(keymaster.updatePoll('selected')).resolves.toBe(true);
+        expect((await keymaster.getPoll(poll))?.ballots?.[owner].ballot).toBe(ballot);
+    });
+
+    it.each(['publishPoll', 'unpublishPoll'] as const)('keeps %s on the resolved poll if its alias changes', async method => {
+        await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        const template = { ...await keymaster.pollTemplate(), roster };
+        const first = await keymaster.createAsset({ ...template, description: 'First' });
+        const second = await keymaster.createPoll({ ...template, description: 'Second' });
+        await keymaster.addName('selected', first);
+        if (method === 'unpublishPoll') {
+            await keymaster.publishPoll(first);
+        }
+
+        const pause = pauseNextResolution(first);
+        const writing = keymaster[method]('selected');
+        await pause.reached;
+        await keymaster.removeName('selected');
+        await keymaster.addName('selected', second);
+        pause.release();
+
+        await expect(writing).resolves.toBe(true);
+        const poll = await keymaster.getPoll(first);
+        expect(poll?.description).toBe('First');
+        expect(!!poll?.results).toBe(method === 'publishPoll');
+        expect((await keymaster.getPoll(second))?.results).toBeUndefined();
+    });
+
     it('keeps group vault writes with the initiating owner', async () => {
         await keymaster.createId('Owner');
         await keymaster.createId('Other');

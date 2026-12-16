@@ -554,6 +554,24 @@ describe('votePoll', () => {
 });
 
 describe('updatePoll', () => {
+    it('stores ballots and results in place on a legacy poll', async () => {
+        const owner = await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, owner);
+        const did = await keymaster.createAsset({ ...await keymaster.pollTemplate(), roster });
+        const ballot = await keymaster.votePoll(did, 1, { spoil: true });
+
+        await keymaster.updatePoll(ballot);
+        expect((await keymaster.getPoll(did))?.ballots?.[owner].ballot).toBe(ballot);
+        await keymaster.publishPoll(did);
+        expect((await keymaster.getPoll(did))?.results?.tally[0].count).toBe(1);
+        await keymaster.unpublishPoll(did);
+        const asset = await keymaster.resolveAsset(did);
+        expect(asset.results).toBeUndefined();
+        expect(asset.poll).toBeUndefined();
+        expect(asset.ballots[owner].ballot).toBe(ballot);
+    });
+
     it('rejects invalid encrypted votes without replacing an accepted ballot', async () => {
         const owner = await keymaster.createId('Owner');
         const roster = await keymaster.createGroup('Roster');
