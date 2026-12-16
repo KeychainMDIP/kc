@@ -57,6 +57,36 @@ const mockJson = {
 };
 
 describe('createPoll', () => {
+    it('stores the roster DID so a separate wallet can vote without a shared alias', async () => {
+        const voter = new Keymaster({ gatekeeper, wallet: new WalletJsonMemory(), cipher, passphrase: 'voter' });
+        const alice = await voter.createId('Alice');
+        await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, alice);
+        await keymaster.addName('roster-alias', roster);
+        const template = { ...await keymaster.pollTemplate(), roster: 'roster-alias' };
+
+        const did = await keymaster.createPoll(template);
+        expect(template.roster).toBe('roster-alias');
+        await keymaster.removeName('roster-alias');
+        expect((await voter.resolveAsset(did)).poll).toEqual({ ...template, roster });
+        expect((await voter.viewPoll(did)).isEligible).toBe(true);
+
+        await voter.addName('roster-alias', await voter.createGroup('Different group'));
+        expect((await voter.getPoll(did))?.roster).toBe(roster);
+        const ballot = await voter.votePoll(did, 1);
+        await keymaster.updatePoll(ballot);
+        expect((await keymaster.viewPoll(did)).results!.final).toBe(true);
+    });
+
+    it('reports unknown or non-group roster aliases as invalid rosters', async () => {
+        await keymaster.createId('Owner');
+        const template = { ...await keymaster.pollTemplate(), roster: 'roster-alias' };
+        await expect(keymaster.createPoll(template)).rejects.toThrow('Invalid parameter: poll.roster');
+        await keymaster.addName('roster-alias', await keymaster.createSchema());
+        await expect(keymaster.createPoll(template)).rejects.toThrow('Invalid parameter: poll.roster');
+    });
+
     it('should create a poll from a valid template', async () => {
         await keymaster.createId('Bob');
         const rosterDid = await keymaster.createGroup('mockRoster');

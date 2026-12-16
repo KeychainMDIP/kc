@@ -108,6 +108,9 @@ requests and readiness waits.
 
 ### Polls
 
+You can pass a group DID or a wallet alias as `roster` to `createPoll`.
+The poll stores the group DID so other wallets can resolve it.
+
 Polls count each active agent DID once across the current roster and its
 subgroups. Removing a voter excludes their ballot from live results. Adding
 the voter back makes the stored ballot count again. Published results are a

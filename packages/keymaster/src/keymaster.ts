@@ -2960,14 +2960,15 @@ export default class Keymaster implements KeymasterInterface {
 
         const wallet = await this.loadWallet();
 
+        let roster: string;
         try {
-            const isValidGroup = await this.testGroup(poll.roster);
-
-            if (!isValidGroup) {
-                throw new InvalidParameterError('poll.roster');
-            }
+            roster = await this.lookupDID(poll.roster);
         }
         catch {
+            throw new InvalidParameterError('poll.roster');
+        }
+
+        if (!isValidDID(roster) || !await this.testGroup(roster)) {
             throw new InvalidParameterError('poll.roster');
         }
 
@@ -2987,7 +2988,7 @@ export default class Keymaster implements KeymasterInterface {
         }
 
         const owner = await this.fetchIdInfo(undefined, wallet);
-        return this.createAssetFor({ poll }, owner.did, options);
+        return this.createAssetFor({ poll: { ...poll, roster } }, owner.did, options);
     }
 
     async getPoll(id: string): Promise<Poll | null> {
