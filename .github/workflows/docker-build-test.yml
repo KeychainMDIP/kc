@@ -23,7 +23,7 @@ jobs:
         working-directory: ./tests/cli-tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y expect
+          sudo apt-get install -y expect jq
           ./generate_test_env.sh
           ln -s "$GITHUB_WORKSPACE/kc" /usr/local/bin/kc
           ln -s "$GITHUB_WORKSPACE/admin" /usr/local/bin/admin
@@ -43,6 +43,7 @@ jobs:
           KC_GATEKEEPER_URL: http://localhost:4224
           KC_KEYMASTER_URL: http://localhost:4226
         run: |
+          ./test_cli_assertions.sh
           ./run_cli_tests.sh --ci-redis
         
 

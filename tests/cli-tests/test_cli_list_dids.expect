@@ -1,46 +1,12 @@
 #!/usr/bin/env expect
 
-# Set timeout to avoid infinite waits
 set timeout 10
-
 source [file join [file dirname [info script]] cli-helpers.tcl]
 reset_test_wallet
 
-# Generate a random number between 0 and 100
-set random_value [expr {int(rand() * 1000)}]
-
-# Start the CLI program
-spawn bash kc create-id -r local "$random_value"
-
-# Expect the output to match a string like did:test followed by some characters (e.g., did:test12345)
-expect {
-    "did:test*" { 
-        puts "\n✅ Matched did:test output"
-    }
-    timeout {
-        puts "\n❌ Timeout waiting for expected output"
-        exit 1
-    }
+kc_did create-id -r local qa-id
+if {![regexp {^qa-id\s+<<< current$} [cli_output kc list-ids]]} {
+    error "Created ID is not marked current"
 }
 
-# Start the command you want to test
-spawn bash kc list-ids
-
-# Wait for the output and check if '<<< current' is present
-expect {
-    "<<< current" {
-        send_user "\n✅ Test Passed: '<<< current' found in output.\n"
-        exit 0
-    }
-    timeout {
-        send_user "\n❌ Test Failed: '<<< current' not found in output.\n"
-        exit 1
-    }
-    eof {
-        send_user "\n❌ Test Failed: Unexpected end of output, '<<< current' not found.\n"
-        exit 1
-    }
-}
-
-# Clean up
 finish_cli_test

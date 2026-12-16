@@ -1,58 +1,11 @@
 #!/usr/bin/env expect
 
-# Set timeout to avoid infinite waits
 set timeout 10
-
 source [file join [file dirname [info script]] cli-helpers.tcl]
 reset_test_wallet
 
-# Generate a random number between 0 and 100
-set random_value [expr {int(rand() * 1000)}]
+set did [kc_did create-id -r local qa-id]
+expect_kc OK add-name qa $did
+assert_json [cli_output kc list-names] {.qa == $did} --arg did $did
 
-# Start the CLI program you want to test
-spawn bash kc create-id -r local "$random_value"
-
-# Look for the specific DID pattern
-expect {
-    -re "(did:test:\[a-zA-Z0-9]+)" {
-        set captured_did $expect_out(1,string)
-        puts "\n✅ Captured DID: $captured_did"
-    }
-    timeout {
-        puts "\n❌ Timeout occurred while waiting for output"
-        exit 1
-    }
-    eof {
-        puts "\n❌ End of file reached without finding a match"
-        exit 1
-    }
-}
-
-# Verify the captured DID
-if {$captured_did eq ""} {
-    puts "No DID was captured! \n❌"
-    exit 1
-}
-
-# Use the captured value in another function call
-spawn bash kc add-name qa $captured_did
-
-
-# Check List
-spawn bash kc list-names
-
-expect {
-    # Pass if "qa" is found
-    -re "qa" {
-        puts "Success, found 'qa' in output \n✅"
-    }
-    
-    # Timeout handling
-    timeout {
-        puts "Timeout occurred \n❌"
-        exit 1
-    }
-}
-
-# Clean up
 finish_cli_test
