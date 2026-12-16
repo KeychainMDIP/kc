@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import Gatekeeper from '@mdip/gatekeeper';
-import Keymaster, { DmailTags, NoticeTags } from '@mdip/keymaster';
+import Keymaster, { buildPollNotice, DmailTags, isPollVoter, NoticeTags } from '@mdip/keymaster';
 import CipherNode from '@mdip/cipher/node';
 import DbJsonMemory from '@mdip/gatekeeper/db/json-memory';
 import WalletJsonMemory from '@mdip/keymaster/wallet/json-memory';
@@ -395,6 +395,62 @@ describe('importNotice', () => {
         expect(dmails![dmail].tags).toBeDefined();
         expect(dmails![dmail].tags.includes(DmailTags.INBOX)).toBe(true);
         expect(dmails![dmail].tags.includes(DmailTags.UNREAD)).toBe(true);
+    });
+
+    it('addresses nested poll voters once and lets each wallet return a ballot', async () => {
+        const owner = await keymaster.createId('Owner');
+        const wallets = Array.from({ length: 2 }, () =>
+            new Keymaster({ gatekeeper, wallet: new WalletJsonMemory(), cipher, passphrase: 'passphrase' }));
+        const alice = await wallets[0].createId('Alice');
+        const bob = await wallets[1].createId('Bob');
+        const subgroup = await keymaster.createGroup('Subgroup');
+        await keymaster.addGroupMember(subgroup, alice);
+        await keymaster.addGroupMember(subgroup, bob);
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, subgroup);
+        await keymaster.addGroupMember(roster, alice);
+        const poll = await keymaster.createPoll({ ...await keymaster.pollTemplate(), roster });
+
+        const message = await buildPollNotice(keymaster, poll);
+        expect(message.dids).toEqual([poll]);
+        expect(message.to.sort()).toEqual([alice, bob].sort());
+        const notice = await keymaster.createNotice(message);
+        expect(await isPollVoter(keymaster, roster, owner)).toBe(false);
+        for (const voter of wallets) {
+            expect(await voter.importNotice(notice)).toBe(true);
+            const id = await voter.fetchIdInfo();
+            expect(await isPollVoter(voter, roster, id.did)).toBe(true);
+            const ballot = await voter.votePoll(poll, 1, { spoil: id.did === bob });
+            const reply = await voter.createNotice({ to: [owner], dids: [ballot] });
+            expect(await keymaster.importNotice(reply)).toBe(true);
+        }
+        await keymaster.publishPoll(poll);
+        const results = (await keymaster.getPoll(poll))!.results!;
+        expect(results.votes).toEqual({ eligible: 2, received: 2, pending: 0 });
+        expect(results.tally.map(t => t.count)).toEqual([1, 1, 0, 0]);
+    });
+
+    it('does not address a legacy poll notice to an unrelated wallet-local roster alias', async () => {
+        const reader = new Keymaster({ gatekeeper, wallet: new WalletJsonMemory(), cipher, passphrase: 'reader' });
+        const voter = await reader.createId('Reader');
+        const roster = await reader.createGroup('Unrelated group');
+        await reader.addGroupMember(roster, voter);
+        await reader.addName('private-voters', roster);
+
+        await keymaster.createId('Owner');
+        const poll = { ...await keymaster.pollTemplate(), roster: 'private-voters' };
+        const did = await keymaster.createAsset({ poll });
+        await expect(buildPollNotice(reader, did)).rejects.toThrow('poll.roster');
+    });
+
+    it('requires a poll DID and a non-empty roster to build a notice', async () => {
+        await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        const poll = await keymaster.createPoll({ ...await keymaster.pollTemplate(), roster });
+        await keymaster.addName('private-alias', poll);
+        await expect(buildPollNotice(keymaster, 'private-alias')).rejects.toThrow('pollId');
+        await expect(buildPollNotice(keymaster, roster)).rejects.toThrow('pollId');
+        await expect(buildPollNotice(keymaster, poll)).rejects.toThrow('empty');
     });
 
     it('should import a poll notice', async () => {

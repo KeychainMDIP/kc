@@ -68,6 +68,8 @@ import { copyJSON } from '@mdip/common/utils';
 import { groupFromDocument, isPollVoter, resolvePollRoster } from './groups.js';
 import { decMnemonic, encMnemonic } from "./encryption.js";
 
+export { buildPollNotice, isPollVoter } from './groups.js';
+
 const DefaultSchema = {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "type": "object",

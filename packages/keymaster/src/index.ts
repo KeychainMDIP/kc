@@ -1,4 +1,5 @@
 export { default } from './keymaster.js';
+export { buildPollNotice, isPollVoter } from './groups.js';
 export { default as KeymasterClient } from './keymaster-client.js';
 export { default as SearchClient } from './search-client.js';
 export { default as WalletJsonMemory } from './db/json-memory.js';

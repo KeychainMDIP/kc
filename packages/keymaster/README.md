@@ -111,6 +111,12 @@ requests and readiness waits.
 You can pass a group DID or a wallet alias as `roster` to `createPoll`.
 The poll stores the group DID so other wallets can resolve it.
 
+Use `isPollVoter(keymaster, rosterDid, voterDid)` to check eligibility.
+`buildPollNotice(keymaster, pollDid)` returns a message addressed to the
+individual voters for use with `createNotice`. It requires a stored roster DID
+because legacy aliases can refer to different groups in different wallets.
+Both helpers are exported from `@mdip/keymaster`.
+
 Polls count each active agent DID once across the current roster and its
 subgroups. Removing a voter excludes their ballot from live results. Adding
 the voter back makes the stored ballot count again. Published results are a
