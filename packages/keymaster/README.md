@@ -106,26 +106,6 @@ default. Set `timeoutMs` to use a different positive, finite deadline. Long-runn
 services can pass an `AbortSignal` as `signal`. Aborting it cancels active
 requests and readiness waits.
 
-### Polls
-
-You can pass a group DID or a wallet alias as `roster` to `createPoll`.
-The poll stores the group DID so other wallets can resolve it.
-
-Use `isPollVoter(keymaster, rosterDid, voterDid)` to check eligibility.
-`buildPollNotice(keymaster, pollDid)` returns a message addressed to the
-individual voters for use with `createNotice`. It requires a stored roster DID
-because legacy aliases can refer to different groups in different wallets.
-Both helpers are exported from `@mdip/keymaster`.
-
-Polls count each active agent DID once across the current roster and its
-subgroups. Removing a voter excludes their ballot from live results. Adding
-the voter back makes the stored ballot count again. Published results are a
-snapshot. The owner can publish once everyone has voted or the deadline passes.
-
-Use `votePoll(pollDid, 1, { spoil: true })` to create a spoiled ballot. The option
-number is ignored. A spoiled ballot counts as received and appears in the
-`spoil` tally at index zero.
-
 ### Wallet cleanup
 
 `fixWallet()` removes malformed DIDs and entries whose resolved DID document is
