@@ -3816,7 +3816,7 @@ v1router.get('/polls/:poll/view', async (req, res) => {
  *             properties:
  *               vote:
  *                 type: integer
- *                 description: The numerical option index (1-based). Use 0 or set `spoil` in options to cast a spoiled ballot.
+ *                 description: The 1-based option index. Set `options.spoil` to true to ignore this value and cast a spoiled ballot.
  *               options:
  *                 type: object
  *                 description: Additional vote parameters.

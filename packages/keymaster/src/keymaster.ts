@@ -3050,6 +3050,14 @@ export default class Keymaster implements KeymasterInterface {
         return this.viewPollFor(pollId, viewer.did);
     }
 
+    private validateBallotVote(vote: unknown, poll: Poll): number {
+        if (typeof vote !== 'number' || !Number.isInteger(vote) || vote < 0 || vote > poll.options.length) {
+            throw new InvalidParameterError('ballot.vote');
+        }
+
+        return vote;
+    }
+
     private async viewPollFor(pollId: string, viewer: string): Promise<ViewPollResult> {
         const id = await this.fetchIdInfo(viewer);
         const poll = await this.getPoll(pollId);
@@ -3102,14 +3110,14 @@ export default class Keymaster implements KeymasterInterface {
 
             for (let voter in poll.ballots) {
                 const ballot = poll.ballots[voter];
-                const decrypted = await this.decryptJSONFor(ballot.ballot, id.did);
-                const vote = (decrypted as { vote: number }).vote;
+                const decrypted = await this.decryptJSONFor(ballot.ballot, id.did) as { vote: unknown } | null;
+                const vote = this.validateBallotVote(decrypted?.vote, poll);
                 if (results.ballots) {
                     results.ballots.push({
                         ...ballot,
                         voter,
                         vote,
-                        option: poll.options[vote - 1],
+                        option: results.tally[vote].option,
                     });
                 }
                 voted += 1;
@@ -3204,7 +3212,7 @@ export default class Keymaster implements KeymasterInterface {
         try {
             dataBallot = await this.decryptJSONFor(didBallot, id.did) as { poll: string; vote: number };
 
-            if (!dataBallot.poll || !dataBallot.vote) {
+            if (!isValidDID(dataBallot.poll)) {
                 throw new InvalidParameterError('ballot');
             }
         }
@@ -3237,12 +3245,7 @@ export default class Keymaster implements KeymasterInterface {
             throw new InvalidParameterError('poll has expired');
         }
 
-        const max = poll.options.length;
-        const vote = dataBallot.vote;
-
-        if (!vote || vote < 0 || vote > max) {
-            throw new InvalidParameterError('ballot.vote');
-        }
+        this.validateBallotVote(dataBallot.vote, poll);
 
         if (!poll.ballots) {
             poll.ballots = {};

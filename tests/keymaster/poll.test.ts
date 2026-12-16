@@ -344,9 +344,26 @@ describe('votePoll', () => {
         };
 
         expect(ballot).toStrictEqual(expectedBallot);
+
+        await keymaster.updatePoll(ballotDid);
+        await keymaster.publishPoll(pollDid);
+        const results = (await keymaster.getPoll(pollDid))!.results!;
+        expect(results.tally[0]).toStrictEqual({ vote: 0, option: 'spoil', count: 1 });
+        expect(results.votes).toStrictEqual({ eligible: 1, received: 1, pending: 0 });
+        expect(results.ballots).toBeUndefined();
+
+        await keymaster.publishPoll(pollDid, { reveal: true });
+        expect((await keymaster.getPoll(pollDid))!.results!.ballots).toMatchObject([
+            { voter: bobDid, ballot: ballotDid, vote: 0, option: 'spoil' },
+        ]);
+
+        await keymaster.updatePoll(await keymaster.votePoll(pollDid, 1));
+        expect((await keymaster.viewPoll(pollDid)).results!.tally.map(t => t.count)).toEqual([0, 1, 0, 0]);
+        await keymaster.updatePoll(ballotDid);
+        expect((await keymaster.viewPoll(pollDid)).results!.tally.map(t => t.count)).toEqual([1, 0, 0, 0]);
     });
 
-    it('should not return a ballot for an invalid vote', async () => {
+    it.each([0, 1.5, 5])('should not return a ballot for invalid vote %s without spoil', async vote => {
         const bobDid = await keymaster.createId('Bob');
         const rosterDid = await keymaster.createGroup('mockRoster');
         await keymaster.addGroupMember(rosterDid, bobDid);
@@ -356,7 +373,7 @@ describe('votePoll', () => {
 
         const pollDid = await keymaster.createPoll(template);
 
-        await expect(keymaster.votePoll(pollDid, 5))
+        await expect(keymaster.votePoll(pollDid, vote))
             .rejects.toHaveProperty('message', 'Invalid parameter: vote');
     });
 
@@ -381,6 +398,37 @@ describe('votePoll', () => {
 });
 
 describe('updatePoll', () => {
+    it('rejects invalid encrypted votes without replacing an accepted ballot', async () => {
+        const owner = await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, owner);
+        const poll = await keymaster.createPoll({ ...await keymaster.pollTemplate(), roster });
+        const valid = await keymaster.votePoll(poll, 3);
+        await keymaster.updatePoll(valid);
+
+        for (const vote of [undefined, null, '1', true, 1.5, -1, 4]) {
+            const invalid = await keymaster.encryptJSON({ poll, vote }, owner);
+            await expect(keymaster.updatePoll(invalid)).rejects.toThrow('Invalid parameter: ballot');
+        }
+        expect((await keymaster.getPoll(poll))!.ballots![owner].ballot).toBe(valid);
+    });
+
+    it('blocks publication of a stored fractional vote until it is replaced', async () => {
+        const owner = await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, owner);
+        const poll = { ...await keymaster.pollTemplate(), roster };
+        const did = await keymaster.createPoll(poll);
+        const ballot = await keymaster.encryptJSON({ poll: did, vote: 1.5 }, owner);
+        const ballots = { [owner]: { ballot, received: new Date().toISOString() } };
+        await keymaster.updateAsset(did, { poll: { ...poll, ballots } });
+
+        await expect(keymaster.viewPoll(did)).rejects.toThrow('Invalid parameter: ballot.vote');
+        await expect(keymaster.publishPoll(did)).rejects.toThrow('Invalid parameter: ballot.vote');
+        await keymaster.updatePoll(await keymaster.votePoll(did, 1));
+        await expect(keymaster.publishPoll(did)).resolves.toBe(true);
+    });
+
     it('should update poll with valid ballot', async () => {
         const bobDid = await keymaster.createId('Bob');
         const rosterDid = await keymaster.createGroup('mockRoster');

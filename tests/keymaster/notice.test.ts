@@ -428,7 +428,23 @@ describe('importNotice', () => {
         expect(notices![noticeDid].tags.includes(NoticeTags.POLL)).toBe(true);
     });
 
-    it('should import a ballot notice', async () => {
+    it('rejects a fractional ballot notice without recording it', async () => {
+        const alice = await keymaster.createId('Alice');
+        const bob = await keymaster.createId('Bob');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, alice);
+        const poll = await keymaster.createPoll({ ...await keymaster.pollTemplate(), roster });
+        await keymaster.setCurrentId('Alice');
+        const ballot = await keymaster.encryptJSON({ poll, vote: 1.5 }, bob);
+        const notice = await keymaster.createNotice({ to: [bob], dids: [ballot] });
+
+        await keymaster.setCurrentId('Bob');
+        expect(await keymaster.importNotice(notice)).toBe(false);
+        expect((await keymaster.fetchIdInfo()).notices?.[notice]).toBeUndefined();
+        expect((await keymaster.getPoll(poll))?.ballots).toBeUndefined();
+    });
+
+    it.each([true, false])('should import a ballot notice with spoil=%s', async spoil => {
         const alice = await keymaster.createId('Alice');
         const bob = await keymaster.createId('Bob');
         const roster = await keymaster.createGroup('PollGroup');
@@ -444,6 +460,7 @@ describe('importNotice', () => {
         const ballotDid = await keymaster.votePoll(
             pollDID,
             1,
+            { spoil },
         );
 
         const notice: NoticeMessage = {
@@ -463,6 +480,7 @@ describe('importNotice', () => {
         expect(notices![noticeDid]).toBeDefined();
         expect(notices![noticeDid].tags).toBeDefined();
         expect(notices![noticeDid].tags.includes(NoticeTags.BALLOT)).toBe(true);
+        expect((await keymaster.viewPoll(pollDID)).results!.tally[spoil ? 0 : 1].count).toBe(1);
     });
 
     it('should import a credential notice', async () => {
