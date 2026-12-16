@@ -2727,21 +2727,22 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             return;
         }
         try {
+            const request = pollRequest.current;
             const voteVal = selectedOptionIdx + 1;
             const ballotDid = await keymaster.votePoll(
                 selectedPollDid,
                 voteVal,
                 spoil ? { spoil: true } : undefined
             );
-            setLastBallotDid(ballotDid);
-            setHasVoted(true);
-            if (currentDID && currentDID === pollController) {
-                setBallotSent(true);
-                await keymaster.updatePoll(ballotDid);
-                showSuccess("Poll updated");
-            } else {
-                setBallotSent(false);
-                showSuccess("Ballot created");
+            const isOwner = !!currentDID && currentDID === pollController;
+            if (isOwner && !await keymaster.updatePoll(ballotDid)) {
+                return showError("Poll update failed. Please try again.");
+            }
+            if (request === pollRequest.current) {
+                setBallotSent(isOwner);
+                setLastBallotDid(ballotDid);
+                setHasVoted(true);
+                showSuccess(isOwner ? "Poll updated" : "Ballot created");
             }
         } catch (e) {
             showError(e);
@@ -2777,17 +2778,18 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             return;
         }
         try {
-            if (pollPublished) {
-                await keymaster.unpublishPoll(selectedPollDid);
-                setPollPublished(false);
-                setPollResults(null);
-                showSuccess("Poll unpublished");
-            } else {
-                await keymaster.publishPoll(selectedPollDid);
-                const poll = await keymaster.getPoll(selectedPollDid);
-                if (poll?.results) setPollResults(poll.results);
-                setPollPublished(true);
-                showSuccess("Poll published");
+            const request = pollRequest.current;
+            const saved = pollPublished
+                ? await keymaster.unpublishPoll(selectedPollDid)
+                : await keymaster.publishPoll(selectedPollDid);
+            if (!saved) {
+                return showError("Poll update failed. Please try again.");
+            }
+            const poll = pollPublished ? null : await keymaster.getPoll(selectedPollDid);
+            if (request === pollRequest.current) {
+                setPollPublished(!pollPublished);
+                setPollResults(poll?.results ?? null);
+                showSuccess(pollPublished ? "Poll unpublished" : "Poll published");
             }
         } catch (e) {
             showError(e);
