@@ -3104,8 +3104,13 @@ export default class Keymaster implements KeymasterInterface {
                     continue;
                 }
                 const ballot = poll.ballots[voter];
-                const decrypted = await this.decryptJSONFor(ballot.ballot, id.did) as { vote: unknown } | null;
-                const vote = this.validateBallotVote(decrypted?.vote, poll);
+                const decrypted = await this.decryptJSONFor(ballot.ballot, id.did) as { poll: string; vote: unknown } | null;
+                // A voter can update the encrypted asset after its ballot was accepted.
+                if (!decrypted || !isValidDID(decrypted.poll) ||
+                    !doc.didDocument?.id || !this.didMatch(decrypted.poll, doc.didDocument.id)) {
+                    throw new InvalidParameterError('ballot');
+                }
+                const vote = this.validateBallotVote(decrypted.vote, poll);
                 if (results.ballots) {
                     results.ballots.push({
                         ...ballot,

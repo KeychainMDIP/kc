@@ -423,6 +423,9 @@ describe('viewPoll', () => {
 
         await keymaster.updateAsset(roster, { group: { name: 'Roster', members: ['did:test:missing'] } });
         await expect(keymaster.viewPoll(poll)).rejects.toThrow('Invalid parameter: poll.roster');
+
+        await keymaster.updateAsset(roster, { group: null });
+        await expect(keymaster.publishPoll(poll)).rejects.toThrow('Invalid parameter: poll.roster');
     });
 
     it('should return a valid view from a new poll', async () => {
@@ -633,6 +636,29 @@ describe('updatePoll', () => {
 });
 
 describe('publishPoll', () => {
+    it('rejects a stored ballot changed to reference another poll', async () => {
+        const voter = await keymaster.createId('Voter');
+        await keymaster.createId('Owner');
+        const roster = await keymaster.createGroup('Roster');
+        await keymaster.addGroupMember(roster, voter);
+        const template = { ...await keymaster.pollTemplate(), roster };
+        const poll = await keymaster.createPoll(template);
+        const other = await keymaster.createPoll({ ...template, description: 'Other poll' });
+        await keymaster.addName('first-poll', poll);
+        await keymaster.setCurrentId('Voter');
+        const ballot = await keymaster.votePoll(poll, 1);
+        const replacement = await keymaster.votePoll(other, 2);
+        await keymaster.setCurrentId('Owner');
+        await keymaster.updatePoll(ballot);
+        expect((await keymaster.viewPoll('first-poll')).results!.final).toBe(true);
+
+        await keymaster.setCurrentId('Voter');
+        await keymaster.updateAsset(ballot, await keymaster.resolveAsset(replacement));
+        await keymaster.setCurrentId('Owner');
+        await expect(keymaster.publishPoll('first-poll', { reveal: true })).rejects.toThrow('Invalid parameter: ballot');
+        expect((await keymaster.getPoll(poll))!.results).toBeUndefined();
+    });
+
     it('should publish results to poll', async () => {
         const bobDid = await keymaster.createId('Bob');
         const rosterDid = await keymaster.createGroup('mockRoster');
