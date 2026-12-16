@@ -1,71 +1,11 @@
 #!/usr/bin/env expect
 
-# Set timeout to avoid infinite waits
 set timeout 10
-
 source [file join [file dirname [info script]] cli-helpers.tcl]
 reset_test_wallet
 
-# Generate a random number between 0 and 100
-set random_value [expr {int(rand() * 1000)}]
+kc_did create-id -r local qa-id
+set schema [kc_did create-schema share/schema/social-media.json testing-1]
+assert_json [cli_output kc list-schemas] {type == "array" and index($did) != null} --arg did $schema
 
-# Start the CLI program
-spawn bash kc create-id -r local "$random_value"
-
-# Expect the output to match a string like did:test followed by some characters (e.g., did:test12345)
-expect {
-    "did:test*" { 
-        puts "\n✅ Matched did:test output"
-    }
-    timeout {
-        puts "\n❌ Timeout waiting for expected output"
-        exit 1
-    }
-}
-
-
-# Start the CLI program
-spawn bash kc create-schema share/schema/social-media.json testing-1
-
-# Look for the specific DID pattern
-expect {
-    -re "(did:test:\[a-zA-Z0-9]+)" {
-        set captured_did $expect_out(1,string)
-        puts "\n✅ Captured DID: $captured_did"
-    }
-    timeout {
-        puts "\n❌ Timeout occurred while waiting for output"
-        exit 1
-    }
-    eof {
-        puts "\n❌ End of file reached without finding a match"
-        exit 1
-    }
-}
-
-# Verify the captured DID
-if {$captured_did eq ""} {
-    puts "No DID was captured! \n❌"
-    exit 1
-}
-
-# Use the captured value in another function call
-spawn bash kc list-schemas
-
-expect {
-    -re "($captured_did)" {
-        set captured_did $expect_out(1,string)
-        puts "\n✅ Captured DID: $captured_did"
-    }
-    timeout {
-        puts "\n❌ Timeout occurred while waiting for output"
-        exit 1
-    }
-    eof {
-        puts "\n❌ End of file reached without finding a match"
-        exit 1
-    }
-}
-
-# Clean up
 finish_cli_test
