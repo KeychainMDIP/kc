@@ -65,6 +65,7 @@ import {
 } from '@mdip/cipher/types';
 import { isValidDID } from '@mdip/ipfs/utils';
 import { copyJSON } from '@mdip/common/utils';
+import { groupFromDocument, isPollVoter, resolvePollRoster } from './groups.js';
 import { decMnemonic, encMnemonic } from "./encryption.js";
 
 const DefaultSchema = {
@@ -2641,21 +2642,7 @@ export default class Keymaster implements KeymasterInterface {
 
     private async resolveGroupDocument(id: string): Promise<{ doc: MdipDocument; group: Group | null }> {
         const doc = await this.resolveDID(id);
-        const asset = doc.didDocument?.controller && !doc.didDocumentMetadata?.deactivated
-            ? doc.didDocumentData
-            : null;
-        if (!asset) {
-            return { doc, group: null };
-        }
-
-        // TEMP during did:test, return old version groups
-        const castOldAsset = asset as Group;
-        if (castOldAsset.members) {
-            return { doc, group: castOldAsset };
-        }
-
-        const castAsset = asset as { group?: Group };
-        return { doc, group: castAsset.group ?? null };
+        return { doc, group: groupFromDocument(doc) };
     }
 
     async getGroup(id: string): Promise<Group | null> {
@@ -3073,20 +3060,21 @@ export default class Keymaster implements KeymasterInterface {
         }
 
         const voteExpired = Date.now() > new Date(poll.deadline).getTime();
-        const isEligible = await this.testGroup(poll.roster, id.did);
         const doc = await this.resolveDID(pollId);
+        const isOwner = doc.didDocument?.controller === id.did;
+        const voters = isOwner ? await resolvePollRoster(this, poll.roster) : undefined;
 
         const view: ViewPollResult = {
             description: poll.description,
             options: poll.options,
             deadline: poll.deadline,
-            isOwner: (doc.didDocument?.controller === id.did),
-            isEligible: isEligible,
+            isOwner,
+            isEligible: voters ? voters.has(id.did) : await isPollVoter(this, poll.roster, id.did),
             voteExpired: voteExpired,
             hasVoted: hasVoted,
         };
 
-        if (id.did === doc.didDocument?.controller) {
+        if (voters) {
             let voted = 0;
 
             const results: PollResults = {
@@ -3108,7 +3096,10 @@ export default class Keymaster implements KeymasterInterface {
                 });
             }
 
-            for (let voter in poll.ballots) {
+            for (const voter in poll.ballots) {
+                if (!voters.has(voter)) {
+                    continue;
+                }
                 const ballot = poll.ballots[voter];
                 const decrypted = await this.decryptJSONFor(ballot.ballot, id.did) as { vote: unknown } | null;
                 const vote = this.validateBallotVote(decrypted?.vote, poll);
@@ -3124,8 +3115,7 @@ export default class Keymaster implements KeymasterInterface {
                 results.tally[vote].count += 1;
             }
 
-            const roster = await this.getGroup(poll.roster);
-            const total = roster!.members.length;
+            const total = voters.size;
 
             results.votes = {
                 eligible: total,
@@ -3155,7 +3145,7 @@ export default class Keymaster implements KeymasterInterface {
             throw new InvalidParameterError('pollId');
         }
 
-        const eligible = await this.testGroup(poll.roster, id.did);
+        const eligible = await isPollVoter(this, poll.roster, id.did);
         const expired = Date.now() > new Date(poll.deadline).getTime();
         const owner = doc.didDocument?.controller;
 
@@ -3233,7 +3223,7 @@ export default class Keymaster implements KeymasterInterface {
             throw new InvalidParameterError('only owner can update a poll');
         }
 
-        const eligible = await this.testGroup(poll.roster, didVoter);
+        const eligible = await isPollVoter(this, poll.roster, didVoter);
 
         if (!eligible) {
             throw new InvalidParameterError('voter not in roster');
