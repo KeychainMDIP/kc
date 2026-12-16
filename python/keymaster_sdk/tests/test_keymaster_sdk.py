@@ -1,6 +1,8 @@
 import keymaster_sdk as keymaster
 import pytest
 import os
+import json
+from urllib.parse import parse_qs, urlsplit
 import requests
 from datetime import datetime, timedelta, timezone
 import random
@@ -82,6 +84,71 @@ def test_resolve_asset_serializes_boolean_options():
     assert request.url.endswith("?confirm=true&verify=true&versionSequence=1")
 
 
+@pytest.fixture
+def mock_send():
+    with patch("keymaster_sdk.keymaster_sdk._keymaster_api"), patch.object(
+        requests.Session, "send"
+    ) as send:
+        keymaster.set_url("https://example.com")
+        yield send
+
+
+def test_api_url_with_trailing_slash(mock_send):
+    keymaster.set_url("https://example.com/keymaster/")
+    keymaster.is_ready()
+    assert mock_send.call_args.args[0].url == "https://example.com/keymaster/api/v1/ready"
+
+
+@pytest.mark.parametrize(
+    "value, encoded",
+    [
+        ("Alice#1?/資料 %2F&+", "Alice%231%3F%2F%E8%B3%87%E6%96%99%20%252F%26%2B"),
+        ("did:mdip:z123", "did%3Amdip%3Az123"),
+    ],
+)
+def test_path_segments(value, encoded, mock_send):
+    keymaster.get_name(value)
+    assert mock_send.call_args.args[0].path_url == f"/api/v1/names/{encoded}"
+
+    keymaster.rename_id(value, value)
+    request = mock_send.call_args.args[0]
+    assert request.path_url == f"/api/v1/ids/{encoded}/rename"
+    assert json.loads(request.body) == {"name": value}
+
+    keymaster.get_dmail_attachment(value, "report/#draft?%2F.txt")
+    assert mock_send.call_args.args[0].path_url == (
+        f"/api/v1/dmail/{encoded}/attachments/report%2F%23draft%3F%252F.txt"
+    )
+
+    keymaster.remove_group_vault_member(value, value)
+    assert mock_send.call_args.args[0].path_url == (
+        f"/api/v1/groupVaults/{encoded}/members/{encoded}"
+    )
+
+    keymaster.update_document(value, b"document")
+    assert mock_send.call_args.args[0].path_url == f"/api/v1/documents/{encoded}"
+
+
+@pytest.mark.parametrize("value", ["", ".", ".."])
+def test_invalid_segments_do_not_change_the_request_path(value, mock_send):
+    with pytest.raises(keymaster.KeymasterError):
+        keymaster.remove_name(value)
+    mock_send.assert_not_called()
+
+
+@pytest.mark.parametrize("resource", ["schemas", "groups", "polls", "dmail"])
+def test_owner_query(resource, mock_send):
+    listing = getattr(keymaster, f"list_{resource}")
+    listing()
+    assert mock_send.call_args.args[0].path_url == f"/api/v1/{resource}"
+
+    owner = "team&A+B#?/資料 %2F"
+    listing(owner)
+    url = urlsplit(mock_send.call_args.args[0].url)
+    assert parse_qs(url.query) == {"owner": [owner]}
+    assert not url.fragment
+
+
 def test_optional_http_contracts():
     alice = generate_id()
     alice_id = keymaster.create_id(alice, local_options)
@@ -110,7 +177,7 @@ def test_optional_http_contracts():
         updated_schema,
     )
 
-    api = os.environ.get("KC_KEYMASTER_URL", "http://localhost:4226")
+    api = os.environ.get("KC_KEYMASTER_URL", "http://localhost:4226").rstrip("/")
     for path, name in (
         ("assets", "owner"),
         ("credentials/held", "id"),
@@ -267,7 +334,7 @@ def test_wallet():
     assert "iv" in wallet["seed"]["mnemonicEnc"], "iv not present in mnemonicEnc"
     assert "salt" in wallet["seed"]["mnemonicEnc"], "salt not present in mnemonicEnc"
 
-    api = os.environ.get("KC_KEYMASTER_URL", "http://localhost:4226")
+    api = os.environ.get("KC_KEYMASTER_URL", "http://localhost:4226").rstrip("/")
     invalid = requests.put(
         f"{api}/api/v1/wallet",
         json={"wallet": wallet, "overwrite": "false"},
@@ -364,6 +431,12 @@ def test_names():
     response = keymaster.remove_name("Bob")
     assert_equal(response, True)
 
+    name = f"{alice}#1?/資料 %2F&+"
+    assert keymaster.add_name(name, alice_id)
+    assert keymaster.get_name(name) == alice_id
+    assert keymaster.remove_name(name)
+    assert keymaster.get_name(name) is None
+
 
 def test_challenge_response():
     alice = generate_id()
@@ -391,6 +464,61 @@ def test_challenge_response():
     assert_equal(response["match"], True)
     assert_equal(response["challenge"], challenge_did)
     assert_equal(response["responder"], bob_id)
+
+
+@pytest.mark.parametrize(
+    "args, kwargs, expected_publish",
+    [
+        ((), {}, True),
+        (({"retries": 0},), {}, True),
+        ((None, False), {}, False),
+        (({"publish": False},), {}, False),
+        (({"publish": True},), {}, True),
+        ((), {"publish": False}, False),
+        (({"publish": True, "retries": 0}, False), {}, False),
+        (({"publish": False, "delay": 10},), {"publish": True}, True),
+    ],
+)
+def test_verify_response_publish_option(args, kwargs, expected_publish, mock_send):
+    original = deepcopy(args)
+    keymaster.verify_response("did:test:response", *args, **kwargs)
+
+    request = mock_send.call_args.args[0]
+    options = original[0] if original and original[0] is not None else {}
+    assert json.loads(request.body) == {
+        "response": "did:test:response",
+        "options": {**options, "publish": expected_publish},
+    }
+    assert args == original
+
+
+def test_verify_response_receipt_publication():
+    holder = generate_id()
+    holder_id = keymaster.create_id(holder, local_options)
+    requester = generate_id()
+    requester_id = keymaster.create_id(requester, local_options)
+    schema = keymaster.create_schema(None, local_options)
+    bound = keymaster.bind_credential(schema, holder_id)
+    credential = keymaster.issue_credential(bound, local_options)
+    challenge = keymaster.create_challenge(
+        {"credentials": [{"schema": schema, "issuers": [requester_id]}]},
+        local_options,
+    )
+
+    keymaster.set_current_id(holder)
+    assert keymaster.accept_credential(credential)
+    response = keymaster.create_response(challenge, local_options)
+
+    keymaster.set_current_id(requester)
+    before = set(keymaster.list_assets())
+    assert keymaster.verify_response(response, {"publish": False})["match"] is True
+    assert set(keymaster.list_assets()) == before
+
+    assert keymaster.verify_response(response)["match"] is True
+    (receipt_did,) = set(keymaster.list_assets()) - before
+    receipt = keymaster.resolve_asset(receipt_did)["challengeReceipt"]
+    assert receipt["schemaDid"] == schema
+    assert receipt["requesterDid"] == requester_id
 
 
 def test_groups():
@@ -454,6 +582,9 @@ def test_polls():
     template["roster"] = group
 
     poll = keymaster.create_poll(template, local_options)
+    assert poll in keymaster.list_polls()
+    assert keymaster.get_poll(poll) == template
+    assert keymaster.test_poll(poll) is True
     ballot = keymaster.vote_poll(poll, 1, local_options)
     response = keymaster.update_poll(ballot)
     assert_equal(response, True)
@@ -492,6 +623,7 @@ def test_documents():
 
     doc = keymaster.get_document(did)
     assert "cid" in doc, "Missing CID in document metadata"
+    assert keymaster.get_cas_data(doc["cid"]) == data
     assert "bytes" in doc and doc["bytes"] > 0, "Document size missing or invalid"
 
     new_data = b"updated document"
@@ -547,7 +679,7 @@ def test_group_vaults():
     members = keymaster.list_group_vault_members(vault_id)
     assert isinstance(members, dict) and member_did in members
 
-    name = "hello.txt"
+    name = '資料/#draft?"%2F&+.txt'
     data = b"hello world"
     assert_equal(keymaster.add_group_vault_item(vault_id, name, data), True)
 
@@ -602,13 +734,14 @@ def test_dmail():
     ok = keymaster.update_dmail(dmail_did, {"to": [recipient_did], "cc": [], "subject": "Updated", "body": "Updated body"})
     assert_equal(ok, True)
 
-    ok = keymaster.add_dmail_attachment(dmail_did, "note.txt", b"hi")
+    name = '資料/#draft?"%2F&+.txt'
+    ok = keymaster.add_dmail_attachment(dmail_did, name, b"hi")
     assert_equal(ok, True)
     atts = keymaster.list_dmail_attachments(dmail_did)
-    assert "note.txt" in atts
-    blob = keymaster.get_dmail_attachment(dmail_did, "note.txt")
+    assert name in atts
+    blob = keymaster.get_dmail_attachment(dmail_did, name)
     assert blob == b"hi"
-    ok = keymaster.remove_dmail_attachment(dmail_did, "note.txt")
+    ok = keymaster.remove_dmail_attachment(dmail_did, name)
     assert_equal(ok, True)
 
     ok = keymaster.file_dmail(dmail_did, ["archived"])
