@@ -1,15 +1,19 @@
 import { jest } from '@jest/globals';
-import { matchesCallback, prepareResponse as prepareChrome } from '../../apps/chrome-extension/src/utils/responseCallback.ts';
-import { prepareResponse as prepareReact } from '../../apps/react-wallet/src/utils/responseCallback.ts';
+import {
+    callbackErrorMessage as chromeError, matchesCallback, prepareResponse as prepareChrome,
+} from '../../apps/chrome-extension/src/utils/responseCallback.ts';
+import {
+    callbackErrorMessage as reactError, prepareResponse as prepareReact,
+} from '../../apps/react-wallet/src/utils/responseCallback.ts';
 
 const url = 'https://verifier.example/callback';
 const challenge = 'did:challenge';
 const response = 'did:response';
 
 describe.each([
-    ['Chrome extension', prepareChrome],
-    ['React wallet', prepareReact],
-] as const)('%s challenge response', (_, prepare) => {
+    ['Chrome extension', prepareChrome, chromeError],
+    ['React wallet', prepareReact, reactError],
+] as const)('%s challenge response', (_, prepare, errorMessage) => {
     const setResponse = jest.fn();
     const keymaster = {
         createResponse: jest.fn(async () => response),
@@ -60,6 +64,22 @@ describe.each([
         keymaster.resolveAsset.mockRejectedValueOnce(new Error('lookup failed'));
         await expect(run()).rejects.toThrow('lookup failed');
         expect(setResponse).toHaveBeenCalledWith(response);
+    });
+
+    it('prefers the verifier rejection over the generic HTTP error', () => {
+        const data = { error: ' Credential verification failed ', message: 'Bad request' };
+        expect(errorMessage({ response: { status: 400, data }, message: 'Request failed with status code 400' }))
+            .toBe('Credential verification failed');
+        expect(errorMessage({ response: { data: { error: ' ', message: 'Expired' } } })).toBe('Expired');
+    });
+
+    it('bounds messages and falls back safely for network errors or unexpected response bodies', () => {
+        expect(errorMessage({ response: { data: { error: 'x'.repeat(900) } } })).toBe('x'.repeat(500));
+        expect(errorMessage(new Error('Network Error'))).toBe('Network Error');
+        for (const data of [null, '<html>error</html>', { error: {}, message: '<html>error</html>' }]) {
+            expect(errorMessage({ response: { data }, message: 'Bad gateway' })).toBe('Bad gateway');
+        }
+        expect(errorMessage(null)).toBe('Failed to send response');
     });
 });
 

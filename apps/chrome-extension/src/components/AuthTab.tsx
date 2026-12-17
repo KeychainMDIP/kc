@@ -1,7 +1,7 @@
 import React from "react";
 import { Box, Button, InputAdornment, MenuItem, Select, TextField } from "@mui/material";
 import axios from "axios";
-import { prepareResponse } from "../utils/responseCallback";
+import { callbackErrorMessage, prepareResponse } from "../utils/responseCallback";
 import type { Challenge } from "@mdip/keymaster/types";
 import { useWalletContext } from "../contexts/WalletProvider";
 import { useAuthContext } from "../contexts/AuthContext";
@@ -123,7 +123,7 @@ function AuthTab() {
                 return;
             }
             if (result.callback) {
-                setCallback(result.callback, result.response);
+                await setCallback(result.callback, result.response);
             }
         } catch (error) {
             if (isCurrent()) {
@@ -220,12 +220,23 @@ function AuthTab() {
 
         const request = interaction.current;
         submitted.current = request;
-        clearCallback().catch(setError);
         try {
+            // A reopened popup must not offer a second send while the POST is in flight.
+            await clearCallback();
+            if (request !== interaction.current) {
+                return;
+            }
             await axios.post(callback, { response });
         } catch (error) {
             if (request === interaction.current) {
-                setError(error);
+                submitted.current = -1;
+                const reason = callbackErrorMessage(error);
+                setError(reason);
+                setCallback(callback, response).catch(() => {
+                    if (request === interaction.current && submitted.current !== request) {
+                        setError(`${reason} — retry may be unavailable after closing this popup.`);
+                    }
+                });
             }
         }
     }

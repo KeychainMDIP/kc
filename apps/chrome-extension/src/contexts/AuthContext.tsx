@@ -7,7 +7,7 @@ interface AuthContextValue {
     authDID: string;
     setAuthDID: (value: string) => void;
     callback: string;
-    setCallback: (url: string, response: string) => void;
+    setCallback: (url: string, response: string) => Promise<void>;
     clearCallback: () => Promise<void>;
     invalidateCallback: () => void;
     interaction: React.RefObject<number>;
@@ -42,7 +42,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     function setCallback(url: string, response: string) {
         const next = { url, response, challenge, currentId, currentDID };
         setTarget(next);
-        storeState("responseCallback", next).catch(setError);
+        return storeState("responseCallback", next);
     }
 
     function setResponse(value: string) {

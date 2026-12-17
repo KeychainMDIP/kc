@@ -12,7 +12,7 @@ import {
 } from "@mui/material";
 import { CameraAlt } from "@mui/icons-material";
 import axios from "axios";
-import { prepareResponse } from "../utils/responseCallback";
+import { callbackErrorMessage, prepareResponse } from "../utils/responseCallback";
 import type { Challenge } from "@mdip/keymaster/types";
 import { useWalletContext } from "../contexts/WalletProvider";
 import { useSnackbar } from "../contexts/SnackbarProvider";
@@ -249,7 +249,8 @@ function AuthTab() {
     }
 
     async function sendResponse() {
-        if (!callback || !response || submitted.current === interaction.current) {
+        const destination = callback;
+        if (!destination || !response || submitted.current === interaction.current) {
             return;
         }
 
@@ -257,10 +258,12 @@ function AuthTab() {
         submitted.current = request;
         setCallback("");
         try {
-            await axios.post(callback, { response });
+            await axios.post(destination, { response });
         } catch (error) {
             if (request === interaction.current) {
-                setError(error);
+                submitted.current = -1;
+                setCallback(destination);
+                setError(callbackErrorMessage(error));
             }
         }
     }
