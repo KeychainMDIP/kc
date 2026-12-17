@@ -69,7 +69,7 @@ export function UIProvider(
         setBrowserRefresh,
     }: {
         children: ReactNode,
-        pendingAuth?: string,
+        pendingAuth?: { challenge: string },
         pendingCredential?: string,
         openBrowser?: OpenBrowserValues,
         setOpenBrowser?: Dispatch<SetStateAction<OpenBrowserValues | undefined>>,
@@ -80,6 +80,7 @@ export function UIProvider(
     const [pendingMessageTab, setPendingMessageTab] = useState<string | null>(null);
     const [selectedTab, setSelectedTabState] = useState<string>("identities");
     const [selectedMessageTab, setSelectedMessageTabState] = useState<string>("receive");
+    const lastAuth = React.useRef<typeof pendingAuth>(undefined);
     const [pendingUsed, setPendingUsed] = useState<boolean>(false);
 
     const {
@@ -91,9 +92,8 @@ export function UIProvider(
     const { setError } = useSnackbar();
     const {
         setResponse,
-        setCallback,
         setChallenge,
-        setDisableSendResponse,
+        invalidateCallback,
         refreshAuthStored,
     } = useAuthContext();
     const {
@@ -293,17 +293,12 @@ export function UIProvider(
         if (!currentId) {
             return;
         }
-        if (pendingAuth && !pendingUsed) {
-            (async () => {
-                await setSelectedTab("auth");
-                await setChallenge(pendingAuth);
-                await setResponse("");
-                await setCallback("");
-                await setDisableSendResponse(true);
-            })();
-
-            // Prevent challenge repopulating after clear on ID change
-            setPendingUsed(true);
+        if (pendingAuth && pendingAuth !== lastAuth.current) {
+            lastAuth.current = pendingAuth;
+            setPendingTab(null);
+            setChallenge(pendingAuth.challenge);
+            setResponse("");
+            setSelectedTab("auth").catch(setError);
         } else if (pendingCredential && !pendingUsed) {
             (async () => {
                 await setSelectedTab("credentials");
@@ -485,10 +480,10 @@ export function UIProvider(
     }
 
     async function resetCurrentID() {
-        await chrome.runtime.sendMessage({
-            action: "CLEAR_STATE",
-            key: "currentId",
-        });
+        // An identity change in the browser must also invalidate the closed popup's callback.
+        await Promise.all(["currentId", "responseCallback"].map(key =>
+            chrome.runtime.sendMessage({ action: "CLEAR_STATE", key })
+        ));
         if (setOpenBrowser) {
             setOpenBrowser({
                 clearState: true
@@ -594,6 +589,11 @@ export function UIProvider(
                 await chrome.runtime.sendMessage({ action: "CLEAR_ALL_STATE" });
                 return false;
             }
+            // Recovering an identity can change the active signer while the saved alias still exists.
+            if (wallet.current !== extensionState.currentId) {
+                invalidateCallback();
+                return false;
+            }
             await refreshCurrentIDInternal(extensionState.currentId);
         } else {
             // We switched user in the browser so no currentId stored
@@ -613,14 +613,14 @@ export function UIProvider(
                     action: "GET_ALL_STATE",
                 });
 
-                if (extensionState?.selectedTab) {
+                if (extensionState?.selectedTab && !lastAuth.current) {
                     setPendingTab(extensionState.selectedTab);
                 }
                 if (extensionState?.selectedMessageTab) {
                     setPendingMessageTab(extensionState.selectedMessageTab);
                 }
 
-                await refreshAuthStored(extensionState);
+                refreshAuthStored(extensionState);
                 await refreshRegistryStored(extensionState);
                 await refreshCredentialsStored(extensionState);
             } catch {}

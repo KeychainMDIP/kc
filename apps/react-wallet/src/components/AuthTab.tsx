@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
     Box,
     Button,
@@ -12,6 +12,7 @@ import {
 } from "@mui/material";
 import { CameraAlt } from "@mui/icons-material";
 import axios from "axios";
+import { prepareResponse } from "../utils/responseCallback";
 import type { Challenge } from "@mdip/keymaster/types";
 import { useWalletContext } from "../contexts/WalletProvider";
 import { useSnackbar } from "../contexts/SnackbarProvider";
@@ -26,12 +27,13 @@ import JsonDocumentView, {
 function AuthTab() {
     const [authDID, setAuthDID] = useState<string>("");
     const [callback, setCallback] = useState<string>("");
-    const [challenge, setChallenge] = useState<string>("");
+    const [challenge, setChallengeState] = useState<string>("");
     const [challengeSchema, setChallengeSchema] = useState<string>("");
     const [challengeAttester, setChallengeAttester] = useState<string>("");
     const [response, setResponse] = useState<string>("");
     const [authContents, setAuthContents] = useState<JsonDocumentValue | undefined>(undefined);
-    const [disableSendResponse, setDisableSendResponse] = useState<boolean>(true);
+    const interaction = useRef(0);
+    const submitted = useRef(-1);
     const [disableSendReceipt, setDisableSendReceipt] = useState<boolean>(true);
     const { keymaster } = useWalletContext();
     const {
@@ -40,6 +42,8 @@ function AuthTab() {
         setPendingChallenge
     } = useUIContext();
     const {
+        currentId,
+        currentDID,
         agentList,
         schemaList,
     } = useVariablesContext();
@@ -49,8 +53,25 @@ function AuthTab() {
         setWarning,
     } = useSnackbar();
 
-    useEffect(() => {
-        if (pendingChallenge && pendingChallenge !== challenge) {
+    function invalidateCallback() {
+        interaction.current++;
+        setCallback("");
+    }
+
+    function setChallenge(value: string) {
+        invalidateCallback();
+        setChallengeState(value);
+    }
+
+    useLayoutEffect(() => {
+        invalidateCallback();
+        setDisableSendReceipt(true);
+        const active = interaction;
+        return () => { active.current++; };
+    }, [currentId, currentDID]);
+
+    useLayoutEffect(() => {
+        if (pendingChallenge) {
             setChallenge(pendingChallenge);
             setPendingChallenge(null);
         }
@@ -74,6 +95,8 @@ function AuthTab() {
         if (!keymaster) {
             return;
         }
+        invalidateCallback();
+        const request = interaction.current;
         try {
             const challengeData: Challenge = {};
 
@@ -89,11 +112,18 @@ function AuthTab() {
                 challengeData.credentials = [credential];
             }
 
+            if (request !== interaction.current) {
+                return;
+            }
             const challenge = await keymaster.createChallenge(challengeData);
-            await setChallenge(challenge);
-            await resolveChallenge(challenge);
+            if (request === interaction.current) {
+                setChallenge(challenge);
+                await resolveChallenge(challenge);
+            }
         } catch (error: any) {
-            setError(error);
+            if (request === interaction.current) {
+                setError(error);
+            }
         }
     }
 
@@ -101,11 +131,17 @@ function AuthTab() {
         if (!keymaster) {
             return;
         }
+        const request = interaction.current;
         try {
             const contents = await keymaster.resolveAsset(did);
+            if (request !== interaction.current) {
+                return;
+            }
             showAuthContents(did, contents);
         } catch (error: any) {
-            setError(error);
+            if (request === interaction.current) {
+                setError(error);
+            }
         }
     }
 
@@ -113,30 +149,27 @@ function AuthTab() {
         if (!keymaster) {
             return;
         }
+        clearResponse();
+        const request = interaction.current;
+        const isCurrent = () => request === interaction.current;
         try {
-            await clearResponse();
-            const response = await keymaster.createResponse(challenge, {
-                retries: 10,
-            });
-            await setResponse(response);
-
-            const asset = await keymaster.resolveAsset(challenge);
-            const callback = (asset as { challenge: { callback: string } }).challenge.callback;
-
-            await setCallback(callback);
-
-            if (callback) {
-                await setDisableSendResponse(false);
+            const result = await prepareResponse(keymaster, challenge, isCurrent, setResponse);
+            if (!result || !isCurrent()) {
+                return;
             }
-
-            await decryptResponse(response);
-        } catch (error: any) {
-            setError(error);
+            if (result.callback) {
+                setCallback(result.callback);
+            }
+            await decryptResponse(result.response);
+        } catch (error) {
+            if (isCurrent()) {
+                setError(error);
+            }
         }
     }
 
-    async function clearChallenge() {
-        await setChallenge("");
+    function clearChallenge() {
+        setChallenge("");
         setChallengeSchema("");
         setChallengeAttester("");
     }
@@ -166,11 +199,17 @@ function AuthTab() {
         if (!keymaster) {
             return;
         }
+        const request = interaction.current;
         try {
             const contents = await keymaster.decryptJSON(did);
+            if (request !== interaction.current) {
+                return;
+            }
             showAuthContents(did, contents);
         } catch (error: any) {
-            setError(error);
+            if (request === interaction.current) {
+                setError(error);
+            }
         }
     }
 
@@ -178,9 +217,13 @@ function AuthTab() {
         if (!keymaster) {
             return;
         }
+        const request = interaction.current;
         try {
             const verify = await keymaster.verifyResponse(response, { publish: false });
 
+            if (request !== interaction.current) {
+                return;
+            }
             if (verify.match) {
                 setWarning("Response is VALID");
                 setDisableSendReceipt(false);
@@ -189,31 +232,36 @@ function AuthTab() {
                 setDisableSendReceipt(true);
             }
         } catch (error: any) {
-            setError(error);
+            if (request === interaction.current) {
+                setError(error);
+            }
         }
     }
 
-    async function clearResponse() {
-        await setResponse("");
-        setDisableSendReceipt(true);
+    function clearResponse() {
+        updateResponse("");
     }
 
-    async function updateResponse(did: string) {
-        await setResponse(did.trim());
+    function updateResponse(did: string) {
+        invalidateCallback();
+        setResponse(did.trim());
         setDisableSendReceipt(true);
     }
 
     async function sendResponse() {
-        try {
-            if (!callback || !response) {
-                return;
-            }
+        if (!callback || !response || submitted.current === interaction.current) {
+            return;
+        }
 
-            await setDisableSendResponse(true);
+        const request = interaction.current;
+        submitted.current = request;
+        setCallback("");
+        try {
             await axios.post(callback, { response });
-            await setCallback("");
-        } catch (error: any) {
-            setError(error);
+        } catch (error) {
+            if (request === interaction.current) {
+                setError(error);
+            }
         }
     }
 
@@ -221,9 +269,13 @@ function AuthTab() {
         if (!keymaster || !response) {
             return;
         }
+        const request = interaction.current;
         try {
             setDisableSendReceipt(true);
             const receiptDIDs = await keymaster.publishChallengeReceipts(response);
+            if (request !== interaction.current) {
+                return;
+            }
             showAuthContents(response, { receiptDIDs });
 
             if (receiptDIDs.length === 0) {
@@ -234,7 +286,9 @@ function AuthTab() {
                 setSuccess(`Receipts sent: ${receiptDIDs.length}`);
             }
         } catch (error: any) {
-            setError(error);
+            if (request === interaction.current) {
+                setError(error);
+            }
         }
     }
 
@@ -251,7 +305,11 @@ function AuthTab() {
     }
 
     async function scanChallengeQR() {
+        const request = interaction.current;
         const qr = await scanQrCode();
+        if (request !== interaction.current) {
+            return;
+        }
         if (!qr) {
             setError("Failed to scan QR code");
             return;
@@ -440,7 +498,7 @@ function AuthTab() {
                     color="primary"
                     onClick={sendResponse}
                     className="button large bottom"
-                    disabled={disableSendResponse}
+                    disabled={!callback || !response}
                 >
                     Send Response
                 </Button>
