@@ -14,6 +14,7 @@ import { childLogger } from '@mdip/common/logger';
 import { isRetryableChainError, runService } from './lifecycle.js';
 import { importEventBatch } from './import-batch.js';
 import { resolveAnchoredBatchAsset } from './batch-import.js';
+import { exportQueuedBatch } from './batch-export.js';
 
 const REGISTRY = config.chain;
 const SMART_FEE_MODE = "CONSERVATIVE";
@@ -528,38 +529,18 @@ async function anchorBatch(): Promise<void> {
         return;
     }
 
-    const batch = await gatekeeper.getQueue(REGISTRY);
-
-    if (batch.length > 0) {
-        log.debug({ batch }, 'export batch');
-
-        const did = await keymaster.createAsset({ batch }, { registry: 'hyperswarm', controller: config.nodeID });
-        const txid = await createOpReturnTxn(did);
-
-        if (txid) {
-            const ok = await gatekeeper.clearQueue(REGISTRY, batch);
-
-            if (ok) {
-                const blockCount = await btcClient.getBlockCount();
-                await jsonPersister.updateDb(async (db) => {
-                    const registered = db.registered ?? [];
-                    db.registered = registered;
-                    registered.push({
-                        did,
-                        txid: txid!
-                    });
-                    db.pending = {
-                        txids: [txid!],
-                        blockCount
-                    };
-                    db.lastExport = new Date().toISOString();
-                });
-            }
-        }
+    const item = await exportQueuedBatch(gatekeeper, keymaster, REGISTRY, config.nodeID, createOpReturnTxn);
+    if (!item) {
+        return;
     }
-    else {
-        log.debug(`empty ${REGISTRY} queue`);
-    }
+
+    const blockCount = await btcClient.getBlockCount();
+    await jsonPersister.updateDb(db => {
+        db.registered ??= [];
+        db.registered.push(item);
+        db.pending = { txids: [item.txid], blockCount };
+        db.lastExport = new Date().toISOString();
+    });
 }
 
 async function importLoop(): Promise<void> {
