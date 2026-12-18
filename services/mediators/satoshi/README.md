@@ -7,6 +7,8 @@ The mediator has two responsibilities:
 - **Import**: Scans confirmed transactions for MDIP DIDs in the `OP_RETURN` field, resolves each discovered batch DID at its immutable create version, and imports its operations into Gatekeeper.
 - **Export**: Polls the corresponding Gatekeeper queue, creates a batch asset, and sends a transaction containing that batch DID in the `OP_RETURN` field.
 
+If Gatekeeper rejects a signed batch for size, the mediator retries with the first half of the operations until a batch fits. It clears only the operations it broadcasts. If even the first operation cannot fit, the mediator logs its hash and leaves it queued for investigation.
+
 Imports are admitted and processed in bounded batches. Capacity refusals stay retryable, and later operations and batches can supply missing controllers or predecessors.
 Processing rejections are matched against the exact `rejectedEvents` envelope, so a different registry or ordering envelope cannot cause native confirmation to be skipped.
 
