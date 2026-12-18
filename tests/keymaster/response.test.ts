@@ -35,6 +35,149 @@ beforeEach(() => {
 });
 
 describe('createResponse', () => {
+    it('presents the selected credential instead of the first match', async () => {
+        const alice = await keymaster.createId('Alice');
+        const bob = await keymaster.createId('Bob');
+        await keymaster.createId('Victor');
+
+        await keymaster.setCurrentId('Alice');
+        const schema = await keymaster.createSchema(mockSchema);
+        const first = await keymaster.issueCredential(await keymaster.bindCredential(schema, bob, {
+            credential: { email: 'first@example.com' },
+        }));
+        const second = await keymaster.issueCredential(await keymaster.bindCredential(schema, bob, {
+            credential: { email: 'second@example.com' },
+        }));
+
+        await keymaster.setCurrentId('Victor');
+        const challenge = await keymaster.createChallenge({ credentials: [{ schema, issuers: [alice] }] });
+        const repeated = await keymaster.createChallenge({ credentials: [{ schema }, { schema, issuers: [alice] }] });
+
+        await keymaster.setCurrentId('Bob');
+        expect(await keymaster.acceptCredential(first)).toBe(true);
+        // A decryptable credential with the correct subject still has to be held.
+        await expect(keymaster.createResponse(challenge, { credentialDids: [second] }))
+            .rejects.toHaveProperty('detail', 'credentialDids[0]');
+        expect(await keymaster.acceptCredential(second)).toBe(true);
+
+        const automaticDid = await keymaster.createResponse(challenge);
+        const credentialDids = [second];
+        const pendingResponse = keymaster.createResponse(challenge, { credentialDids });
+        credentialDids.length = 0;
+        const selectedDid = await pendingResponse;
+        const repeatedDid = await keymaster.createResponse(repeated, { credentialDids: [null, second] });
+        const trailingDid = await keymaster.createResponse(repeated, { credentialDids: [second] });
+
+        await keymaster.setCurrentId('Victor');
+        for (const [responseDid, expectedDids, emails] of [
+            [automaticDid, [first], ['first@example.com']],
+            [selectedDid, [second], ['second@example.com']],
+            [repeatedDid, [first, second], ['first@example.com', 'second@example.com']],
+            [trailingDid, [second, first], ['second@example.com', 'first@example.com']],
+        ] as const) {
+            const verified = await keymaster.verifyResponse(responseDid, { publish: false });
+            expect(verified.match).toBe(true);
+            expect(verified.credentials.map(pair => pair.vc)).toEqual(expectedDids);
+            expect(verified.vps?.map(vc => vc.credential?.email)).toEqual(emails);
+        }
+    });
+
+    it('rejects a selected credential removed while resolving the challenge', async () => {
+        await keymaster.createId('Alice');
+        const bob = await keymaster.createId('Bob');
+
+        await keymaster.setCurrentId('Alice');
+        const schema = await keymaster.createSchema(mockSchema);
+        const credential = await keymaster.issueCredential(await keymaster.bindCredential(schema, bob));
+        const challenge = await keymaster.createChallenge({ credentials: [{ schema }] });
+
+        await keymaster.setCurrentId('Bob');
+        expect(await keymaster.acceptCredential(credential)).toBe(true);
+        const resolveAsset = keymaster.resolveAsset.bind(keymaster);
+        const resolver = jest.spyOn(keymaster, 'resolveAsset').mockImplementationOnce(async did => {
+            expect(did).toBe(challenge);
+            expect(await keymaster.removeCredential(credential)).toBe(true);
+            return resolveAsset(did);
+        });
+        try {
+            await expect(keymaster.createResponse(challenge, { credentialDids: [credential] }))
+                .rejects.toHaveProperty('detail', 'credentialDids[0]');
+        } finally {
+            resolver.mockRestore();
+        }
+    });
+
+    it('does not present a credential changed after matching', async () => {
+        await keymaster.createId('Alice');
+        const bob = await keymaster.createId('Bob');
+        await keymaster.setCurrentId('Alice');
+        const schema = await keymaster.createSchema(mockSchema);
+        const original = await keymaster.bindCredential(schema, bob);
+        const first = await keymaster.issueCredential(original);
+        const second = await keymaster.issueCredential(await keymaster.bindCredential(schema, bob));
+        const challenge = await keymaster.createChallenge({ credentials: [{ schema }, { schema }] });
+
+        await keymaster.setCurrentId('Bob');
+        expect(await keymaster.acceptCredential(first)).toBe(true);
+        expect(await keymaster.acceptCredential(second)).toBe(true);
+
+        const resolveAsset = keymaster.resolveAsset.bind(keymaster);
+        const resolver = jest.spyOn(keymaster, 'resolveAsset').mockImplementation(async did => {
+            if (did === second) {
+                await keymaster.setCurrentId('Alice');
+                expect(await keymaster.updateCredential(first, {
+                    ...original,
+                    credential: { email: 'updated@example.com' },
+                })).toBe(true);
+                await keymaster.setCurrentId('Bob');
+            }
+            return resolveAsset(did);
+        });
+        const createDID = jest.spyOn(gatekeeper, 'createDID');
+        try {
+            await expect(keymaster.createResponse(challenge, { credentialDids: [first, second] }))
+                .rejects.toThrow('Credential changed during response creation');
+            expect(createDID).not.toHaveBeenCalled();
+        } finally {
+            resolver.mockRestore();
+            createDID.mockRestore();
+        }
+    });
+
+    it('rejects malformed or extra selections before writing any presentations', async () => {
+        const alice = await keymaster.createId('Alice');
+        const bob = await keymaster.createId('Bob');
+
+        await keymaster.setCurrentId('Alice');
+        const schema = await keymaster.createSchema(mockSchema);
+        const held = await keymaster.issueCredential(await keymaster.bindCredential(schema, bob));
+        const challenge = await keymaster.createChallenge({ credentials: [{ schema }, { schema }] });
+        const emptyChallenge = await keymaster.createChallenge();
+
+        await keymaster.setCurrentId('Bob');
+        expect(await keymaster.acceptCredential(held)).toBe(true);
+
+        const createDID = jest.spyOn(gatekeeper, 'createDID');
+        try {
+            for (const [did, selection, detail] of [
+                [challenge, null, 'credentialDids'],
+                [challenge, held, 'credentialDids'],
+                [challenge, [held, null, null], 'credentialDids'],
+                [challenge, [held, 42], 'credentialDids[1]'],
+                [challenge, [held, undefined], 'credentialDids[1]'],
+                [challenge, [held, 'not-a-did'], 'credentialDids[1]'],
+                [challenge, [held, alice], 'credentialDids[1]'],
+                [emptyChallenge, [held], 'credentialDids'],
+            ] as const) {
+                // @ts-expect-error Testing malformed selections received at runtime
+                await expect(keymaster.createResponse(did, { credentialDids: selection })).rejects.toHaveProperty('detail', detail);
+            }
+            expect(createDID).not.toHaveBeenCalled();
+        } finally {
+            createDID.mockRestore();
+        }
+    });
+
     it.each(['omitted', 'empty', 'matching', 'multiple'] as const)('should create and verify a response with %s issuers', async issuerList => {
         const alice = await keymaster.createId('Alice');
         const bob = await keymaster.createId('Bob');
@@ -114,6 +257,8 @@ describe('createResponse', () => {
         }] });
         await keymaster.setCurrentId('Bob');
         const generated = await keymaster.createResponse(challenge);
+        await expect(keymaster.createResponse(challenge, { credentialDids: [vc] }))
+            .rejects.toHaveProperty('detail', 'credentialDids[0]');
         const { response } = await keymaster.decryptJSON(generated) as { response: ChallengeResponse };
         expect(response.credentials).toStrictEqual([]);
         expect(response.requested).toBe(1);
@@ -203,6 +348,8 @@ describe('createResponse', () => {
         const challenge = await keymaster.createChallenge({ credentials: [{ schema, issuers: [alice] }] });
         await keymaster.setCurrentId('Bob');
         const responseDid = await keymaster.createResponse(challenge);
+        await expect(keymaster.createResponse(challenge, { credentialDids: [invalidDid] }))
+            .rejects.toHaveProperty('detail', 'credentialDids[0]');
         const { response } = await keymaster.decryptJSON(responseDid) as { response: ChallengeResponse };
 
         expect(response.credentials.map(pair => pair.vc)).toStrictEqual([validDid]);

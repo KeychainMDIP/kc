@@ -14,6 +14,7 @@ import { childLogger } from '@mdip/common/logger';
 import { isRetryableChainError, runService } from './lifecycle.js';
 import { importEventBatch } from './import-batch.js';
 import { resolveAnchoredBatchAsset } from './batch-import.js';
+import { exportQueuedBatch } from './batch-export.js';
 
 const REGISTRY = config.chain;
 const SMART_FEE_MODE = "CONSERVATIVE";
@@ -583,34 +584,30 @@ async function anchorBatch(): Promise<void> {
 
     const epoch = await currentIndexEpoch();
     const batch = await gatekeeper.getQueue(REGISTRY);
-
-    if (batch.length > 0) {
-        log.debug({ batch }, 'export batch');
-
-        if (!await gatekeeper.clearQueue(REGISTRY, [], epoch)) {
-            throw new Error(`Failed to validate ${REGISTRY} publication queue`);
-        }
-        const blockCount = await btcClient.getBlockCount();
-        const did = await keymaster.createAsset({ batch }, { registry: 'hyperswarm', controller: config.nodeID });
-        const txid = await createOpReturnTxn(did);
-
-        if (txid) {
-            const hashes = batch.flatMap(operation => operation.signature?.hash ?? []);
-            pendingExportSave = () => jsonPersister.updateDb(async (db) => {
-                const registered = db.registered ?? [];
-                db.registered = registered;
-                if (!registered.some(item => item.txid === txid)) registered.push({ did, txid });
-                db.pending = { txids: [txid], blockCount };
-                db.pendingQueueClear = { epoch, hashes };
-                db.lastExport = new Date().toISOString();
-            });
-            await retryPendingExportSave();
-            await finishPendingQueueClear();
-        }
-    }
-    else {
+    if (batch.length === 0) {
         log.debug(`empty ${REGISTRY} queue`);
+        return;
     }
+
+    if (!await gatekeeper.clearQueue(REGISTRY, [], epoch)) {
+        throw new Error(`Failed to validate ${REGISTRY} publication queue`);
+    }
+    const blockCount = await btcClient.getBlockCount();
+    const item = await exportQueuedBatch(batch, keymaster, REGISTRY, config.nodeID, createOpReturnTxn);
+    if (!item) {
+        return;
+    }
+
+    const { did, txid, hashes } = item;
+    pendingExportSave = () => jsonPersister.updateDb(db => {
+        db.registered ??= [];
+        if (!db.registered.some(entry => entry.txid === txid)) db.registered.push({ did, txid });
+        db.pending = { txids: [txid], blockCount };
+        db.pendingQueueClear = { epoch, hashes };
+        db.lastExport = new Date().toISOString();
+    });
+    await retryPendingExportSave();
+    await finishPendingQueueClear();
 }
 
 async function importLoop(): Promise<void> {

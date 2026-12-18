@@ -15,7 +15,13 @@ puts "Running 'kc help' command..."
 spawn kc help
 
 # Wait for completion
-expect eof
+expect {
+    timeout { error "kc help timed out" }
+    eof {}
+}
+if {[lrange [wait] 2 end] ne {0 0}} {
+    error "kc help failed"
+}
 
 # Stop logging
 log_file

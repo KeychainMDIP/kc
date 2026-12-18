@@ -35,6 +35,7 @@ import {
 import { Buffer } from 'buffer';
 import axiosModule, { AxiosError, type AxiosInstance, type AxiosStatic } from 'axios';
 import { requestData, throwError } from './http.js';
+import { copyCredentialDids } from './credential-selection.js';
 import { childLogger, createConsoleLogger, type LoggerLike } from '@mdip/common/logger';
 import { isRetryableHttpError, waitForService } from '@mdip/common/utils';
 
@@ -347,7 +348,10 @@ export default class KeymasterClient implements KeymasterInterface {
         challenge: string,
         options?: CreateResponseOptions
     ): Promise<string> {
-        const result = await requestData(() => this.axios.post(`${this.API}/response`, { challenge, options }));
+        // JSON would otherwise serialize holes or undefined entries as automatic selection (null).
+        const credentialDids = copyCredentialDids(options?.credentialDids);
+        const requestOptions = credentialDids === undefined ? options : { ...options, credentialDids };
+        const result = await requestData(() => this.axios.post(`${this.API}/response`, { challenge, options: requestOptions }));
         return result.did;
     }
 

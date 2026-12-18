@@ -167,6 +167,11 @@ provide field-level selective disclosure.
 
 ## Responses and challenge receipts
 
+Set `CreateResponseOptions.credentialDids` to choose held credentials by position
+in the challenge's credential list. A `null` entry or an omitted trailing entry
+selects the first valid match automatically. If an explicit selection is not a
+valid match, `createResponse()` throws instead of substituting another credential.
+
 Verification authenticates the response controller and encrypted sender, requires
 that the selected verifier owns the live challenge, and binds each credential's
 subject to the responder. It decrypts the same outer response version it checks.

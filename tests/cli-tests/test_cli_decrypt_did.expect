@@ -1,0 +1,23 @@
+#!/usr/bin/env expect
+
+set timeout 30
+source [file join [file dirname [info script]] cli-helpers.tcl]
+reset_test_wallet
+
+kc_did create-id -r local qa-decrypt-sender
+kc_did create-id -r local qa-decrypt-recipient
+kc_did create-id -r local qa-decrypt-bystander
+
+expect_kc OK use-id qa-decrypt-sender
+set secret "Secret MDIP message for decrypt-did test"
+set message [kc_did encrypt-message $secret qa-decrypt-recipient]
+
+expect_kc OK use-id qa-decrypt-bystander
+expect_kc "cannot decrypt $message" decrypt-did $message
+expect_kc OK use-id qa-decrypt-recipient
+expect_kc $secret decrypt-did $message
+
+set bad_did did:test:nonexistent000000000000
+expect_kc "cannot decrypt $bad_did" decrypt-did $bad_did
+
+finish_cli_test

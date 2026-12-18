@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import GatekeeperClient from '@mdip/gatekeeper/client';
 import Keymaster from '@mdip/keymaster';
 import WalletJson from '@mdip/keymaster/wallet/json';
@@ -17,7 +18,7 @@ async function runTest() {
     const doc1 = await keymaster.resolveDID(asset);
     console.log(JSON.stringify(doc1, null, 4));
 
-    await keymaster.updateAsset(asset, { version: 2 });
+    assert.equal(await keymaster.updateAsset(asset, { version: 2 }), true);
     let doc2 = await keymaster.resolveDID(asset);
     console.log(JSON.stringify(doc2, null, 4));
 
@@ -28,6 +29,8 @@ async function runTest() {
         doc2 = await keymaster.resolveDID(asset);
         console.log(JSON.stringify(doc2, null, 4));
     }
+    assert.equal(doc2.didDocumentMetadata.confirmed, true);
+    assert.equal(doc2.didDocumentData.version, 2);
 }
 
 async function main() {
@@ -48,11 +51,11 @@ async function main() {
         await runTest();
     }
     catch (error) {
-        console.log(error);
+        console.error(error);
+        process.exitCode = 1;
     }
 
-    await keymaster.saveWallet(backup);
-    await keymaster.stop();
+    assert.equal(await keymaster.saveWallet(backup), true);
     process.exit();
 }
 

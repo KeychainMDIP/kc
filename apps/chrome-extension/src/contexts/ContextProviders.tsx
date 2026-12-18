@@ -29,7 +29,7 @@ export function ContextProviders(
     }: {
         children: ReactNode,
         isBrowser: boolean,
-        pendingAuth?: string,
+        pendingAuth?: { challenge: string },
         pendingCredential?: string,
         openBrowser?: OpenBrowserValues,
         setOpenBrowser?: Dispatch<SetStateAction<OpenBrowserValues | undefined>>,

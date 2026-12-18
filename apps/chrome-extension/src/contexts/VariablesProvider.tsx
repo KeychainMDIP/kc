@@ -70,7 +70,7 @@ interface VariablesContextValue {
     resetCredentialState: () => void;
     refreshCredentialsStored: (state: Record<string, any>) => Promise<void>;
     refreshRegistryStored: (state: Record<string, any>) => Promise<void>;
-    storeState: (key: string, value: string | boolean) => Promise<void>;
+    storeState: (key: string, value: string | boolean | Record<string, string>) => Promise<void>;
 }
 
 const VariablesContext = createContext<VariablesContextValue | null>(null);
@@ -163,7 +163,7 @@ export function VariablesProvider({ children }: { children: ReactNode }) {
         }
     }
 
-    async function storeState(key: string, value: string | boolean) {
+    async function storeState(key: string, value: string | boolean | Record<string, string>) {
         if (isBrowser) {
             return;
         }

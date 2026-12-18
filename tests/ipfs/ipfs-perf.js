@@ -14,9 +14,10 @@ let promises = [];
 
 for (let i = 0; i < 10000; i++) {
     promises.push(
-        ipfs.add(uuid.v4()).then(cid => {
+        ipfs.addText(uuid.v4()).then(cid => {
             console.log(`${i} ${cid}`);
         }).catch(err => {
+            process.exitCode = 1;
             console.error(`Error adding item ${i}:`, err);
         })
     );
@@ -39,5 +40,5 @@ console.timeEnd('stop');
 // Add a slight delay to ensure cleanup, then force exit if still hanging
 setTimeout(() => {
     console.log('Forcing process exit');
-    process.exit(0);
+    process.exit();
 }, 1000);

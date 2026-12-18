@@ -1,0 +1,17 @@
+#!/usr/bin/env expect
+
+set timeout 30
+source [file join [file dirname [info script]] cli-helpers.tcl]
+reset_test_wallet
+
+kc_did create-id -r local qa-challenger
+kc_did create-id -r local qa-responder
+expect_kc OK use-id qa-challenger
+set challenge [kc_did create-challenge -r local]
+expect_kc OK use-id qa-responder
+set response [kc_did create-response -r local $challenge]
+assert_json [cli_output kc decrypt-did $response] {.response.challenge == $did} --arg did $challenge
+
+expect_kc "Error: Invalid DID: bad format" create-response -r local did:test:nonexistent000000000000
+
+finish_cli_test

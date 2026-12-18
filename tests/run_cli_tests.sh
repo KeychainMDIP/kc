@@ -136,7 +136,8 @@ JUNIT_FILE="test-results/cli-tests.xml"
       fail_output="${FAIL_OUTPUTS[$fail_index]}"
       echo "      <failure message=\"Test failed\">"
       echo "<![CDATA["
-      echo "$fail_output"
+      # Strip XML-forbidden controls (including terminal escapes) and split embedded CDATA terminators.
+      printf '%s\n' "$fail_output" | LC_ALL=C tr -d '\000-\010\013\014\016-\037' | sed 's/]]>/]]]]><![CDATA[>/g'
       echo "]]>"
       echo "      </failure>"
     fi

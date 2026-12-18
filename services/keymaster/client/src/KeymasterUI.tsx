@@ -84,6 +84,7 @@ import {
 } from "@mui/icons-material";
 import axios from 'axios';
 import { Buffer } from 'buffer';
+import { buildPollNotice, isPollVoter } from '@mdip/keymaster';
 import type {
     Challenge,
     DmailItem,
@@ -322,6 +323,7 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
     const [removePollOpen, setRemovePollOpen] = useState<boolean>(false);
     const [removePollName, setRemovePollName] = useState<string>("");
     const [pollList, setPollList] = useState<string[]>([]);
+    const pollRequest = useRef(0);
     const [canVote, setCanVote] = useState<boolean>(false);
     const [eligiblePolls, setEligiblePolls] = useState<Record<string, boolean>>({});
     const [snackbar, setSnackbar] = useState<{
@@ -438,6 +440,7 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             setSelectedDocumentName('');
             setSelectedVaultName('');
             setSelectedVault(null);
+            pollRequest.current++;
             setSelectedPollName("");
             setSelectedPollDesc("");
             setPollOptions([]);
@@ -2648,13 +2651,8 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             return;
         }
         try {
-            const group = await keymaster.getGroup(nameList[rosterDid] ?? rosterDid);
-            if (!group || group.members.length === 0) {
-                showError("Group not found or empty");
-                return;
-            }
+            const message = await buildPollNotice(keymaster, createdPollDid);
             const validUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-            const message = { to: group.members, dids: [createdPollDid] };
             const notice = await keymaster.createNotice(message, {
                 registry: "hyperswarm",
                 validUntil,
@@ -2672,9 +2670,13 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
 
     const handleSelectPoll = async (evt: SelectChangeEvent<string>) => {
         const name = evt.target.value;
+        const request = ++pollRequest.current;
         setSelectedPollName(name);
         setSelectedPollDesc("");
+        setPollOptions([]);
+        setPollDeadline(null);
         setSelectedOptionIdx(0);
+        setCanVote(false);
         setSpoil(false);
         setHasVoted(false);
         setLastBallotDid("");
@@ -2690,22 +2692,21 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             }
 
             const poll = await keymaster.getPoll(did);
+            const didDoc = await keymaster.resolveDID(did);
+            const eligible = !!poll && await isPollVoter(keymaster, poll.roster, currentDID);
+            if (request !== pollRequest.current) {
+                return;
+            }
+
             setSelectedPollDesc(poll?.description ?? "");
             setPollOptions(poll?.options ?? []);
             setPollDeadline(poll?.deadline ? new Date(poll.deadline) : null);
-
-            const didDoc = await keymaster.resolveDID(did);
             setPollController(didDoc?.didDocument?.controller ?? "");
+            setCanVote(eligible);
 
             if (poll?.results) {
                 setPollResults(poll.results);
                 setPollPublished(true);
-            }
-
-            if (poll) {
-                const group = await keymaster.getGroup(poll.roster);
-                const eligible = !!group?.members?.includes(currentDID);
-                setCanVote(eligible);
             }
 
             if (currentDID && poll?.ballots && poll.ballots[currentDID]) {
@@ -2715,8 +2716,9 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
                 setBallotSent(true);
             }
         } catch (e) {
-            showError(e);
-            setPollOptions([]);
+            if (request === pollRequest.current) {
+                showError(e);
+            }
         }
     };
 
@@ -2725,21 +2727,22 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             return;
         }
         try {
+            const request = pollRequest.current;
             const voteVal = selectedOptionIdx + 1;
             const ballotDid = await keymaster.votePoll(
                 selectedPollDid,
                 voteVal,
                 spoil ? { spoil: true } : undefined
             );
-            setLastBallotDid(ballotDid);
-            setHasVoted(true);
-            if (currentDID && currentDID === pollController) {
-                setBallotSent(true);
-                await keymaster.updatePoll(ballotDid);
-                showSuccess("Poll updated");
-            } else {
-                setBallotSent(false);
-                showSuccess("Ballot created");
+            const isOwner = !!currentDID && currentDID === pollController;
+            if (isOwner && !await keymaster.updatePoll(ballotDid)) {
+                return showError("Poll update failed. Please try again.");
+            }
+            if (request === pollRequest.current) {
+                setBallotSent(isOwner);
+                setLastBallotDid(ballotDid);
+                setHasVoted(true);
+                showSuccess(isOwner ? "Poll updated" : "Ballot created");
             }
         } catch (e) {
             showError(e);
@@ -2775,17 +2778,18 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             return;
         }
         try {
-            if (pollPublished) {
-                await keymaster.unpublishPoll(selectedPollDid);
-                setPollPublished(false);
-                setPollResults(null);
-                showSuccess("Poll unpublished");
-            } else {
-                await keymaster.publishPoll(selectedPollDid);
-                const poll = await keymaster.getPoll(selectedPollDid);
-                if (poll?.results) setPollResults(poll.results);
-                setPollPublished(true);
-                showSuccess("Poll published");
+            const request = pollRequest.current;
+            const saved = pollPublished
+                ? await keymaster.unpublishPoll(selectedPollDid)
+                : await keymaster.publishPoll(selectedPollDid);
+            if (!saved) {
+                return showError("Poll update failed. Please try again.");
+            }
+            const poll = pollPublished ? null : await keymaster.getPoll(selectedPollDid);
+            if (request === pollRequest.current) {
+                setPollPublished(!pollPublished);
+                setPollResults(poll?.results ?? null);
+                showSuccess(pollPublished ? "Poll unpublished" : "Poll published");
             }
         } catch (e) {
             showError(e);
@@ -2821,6 +2825,7 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
         try {
             await keymaster.removeName(removePollName);
             await refreshNames();
+            pollRequest.current++;
             setSelectedPollName("");
             setSelectedPollDesc("");
             setPollOptions([]);
@@ -2839,6 +2844,7 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
             return;
         }
 
+        let cancelled = false;
         (async () => {
             const map: Record<string, boolean> = {};
 
@@ -2846,18 +2852,16 @@ function KeymasterUI({ keymaster, title, challengeDID, onWalletUpload }: Keymast
                 const did = nameList[name];
                 try {
                     const poll = await keymaster.getPoll(did);
-                    if (!poll) {
-                        map[name] = false;
-                        continue;
-                    }
-                    const group = await keymaster.getGroup(poll.roster);
-                    map[name] = !!group?.members?.includes(currentDID);
+                    map[name] = !!poll && await isPollVoter(keymaster, poll.roster, currentDID);
                 } catch {
                     map[name] = false;
                 }
             }
-            setEligiblePolls(map);
+            if (!cancelled) {
+                setEligiblePolls(map);
+            }
         })();
+        return () => { cancelled = true; };
     }, [pollList, nameList, keymaster, currentDID]);
 
     const openRenameModal = () => {

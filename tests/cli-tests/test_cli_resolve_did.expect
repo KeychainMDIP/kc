@@ -1,0 +1,18 @@
+#!/usr/bin/env expect
+
+set timeout 30
+source [file join [file dirname [info script]] cli-helpers.tcl]
+reset_test_wallet
+
+set did [kc_did create-id -r local qa-resolve-did]
+foreach id [list $did qa-resolve-did] {
+    assert_json [cli_output kc resolve-did $id] {.didDocument.id == $did} --arg did $did
+}
+assert_json [cli_output kc resolve-did $did confirm] {
+    .didDocument.id == $did and (.didDocumentMetadata.confirmed | type) == "boolean"
+} --arg did $did
+
+set bad_did did:test:nonexistent000000000000
+expect_kc "cannot resolve $bad_did" resolve-did $bad_did
+
+finish_cli_test

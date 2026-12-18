@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import Keymaster from '@mdip/keymaster';
 import WalletJson from '@mdip/keymaster/wallet/json';
 import CipherNode from '@mdip/cipher/node';
@@ -66,10 +67,10 @@ async function runWorkflow(keymaster) {
 
     await keymaster.setCurrentId('Carol');
 
-    await keymaster.acceptCredential(vc1);
-    await keymaster.acceptCredential(vc2);
-    await keymaster.acceptCredential(vc3);
-    await keymaster.acceptCredential(vc4);
+    assert.equal(await keymaster.acceptCredential(vc1), true);
+    assert.equal(await keymaster.acceptCredential(vc2), true);
+    assert.equal(await keymaster.acceptCredential(vc3), true);
+    assert.equal(await keymaster.acceptCredential(vc4), true);
 
     console.log(`Carol accepted all 4 VCs`);
 
@@ -105,45 +106,53 @@ async function runWorkflow(keymaster) {
     await keymaster.setCurrentId('Victor');
 
     const verify1 = await keymaster.verifyResponse(vpDid, { publish: false });
+    assert.equal(verify1.match, true);
+    assert.equal(verify1.vps.length, 4);
     console.log(`Victor verified response ${verify1.vps.length} valid credentials`);
 
     await keymaster.setCurrentId('Alice');
-    await keymaster.rotateKeys();
+    assert.equal(await keymaster.rotateKeys(), true);
 
     await keymaster.setCurrentId('Bob');
-    await keymaster.rotateKeys();
+    assert.equal(await keymaster.rotateKeys(), true);
 
     await keymaster.setCurrentId('Carol');
-    await keymaster.rotateKeys();
+    assert.equal(await keymaster.rotateKeys(), true);
 
     await keymaster.setCurrentId('Victor');
-    await keymaster.rotateKeys();
+    assert.equal(await keymaster.rotateKeys(), true);
 
     console.log(`All agents rotated their keys`);
 
     const verify2 = await keymaster.verifyResponse(vpDid, { publish: false });
+    assert.equal(verify2.match, true);
+    assert.equal(verify2.vps.length, 4);
     console.log(`Victor verified response ${verify2.vps.length} valid credentials`);
 
     await keymaster.setCurrentId('Alice');
-    await keymaster.revokeCredential(vc1);
+    assert.equal(await keymaster.revokeCredential(vc1), true);
     console.log(`Alice revoked vc1`);
 
     await keymaster.setCurrentId('Victor');
     const verify3 = await keymaster.verifyResponse(vpDid, { publish: false });
+    assert.equal(verify3.match, false);
+    assert.equal(verify3.vps.length, 3);
     console.log(`Victor verified response ${verify3.vps.length} valid credentials`);
 
     await keymaster.setCurrentId('Bob');
-    await keymaster.revokeCredential(vc3);
+    assert.equal(await keymaster.revokeCredential(vc3), true);
     console.log(`Bob revoked vc3`);
 
     await keymaster.setCurrentId('Victor');
     const verify4 = await keymaster.verifyResponse(vpDid, { publish: false });
+    assert.equal(verify4.match, false);
+    assert.equal(verify4.vps.length, 2);
     console.log(`Victor verified response ${verify4.vps.length} valid credentials`);
 }
 
 async function main() {
     const db = new DbJson('mdip-workflow');
-    const gatekeeper = new Gatekeeper({ db });
+    const gatekeeper = new Gatekeeper({ db, ipfsEnabled: false });
 
     const wallet = new WalletJson();
     const cipher = new CipherNode();
@@ -156,10 +165,11 @@ async function main() {
         await runWorkflow(keymaster);
     }
     catch (error) {
-        console.log(error);
+        console.error(error);
+        process.exitCode = 1;
     }
 
-    await keymaster.saveWallet(backup);
+    assert.equal(await keymaster.saveWallet(backup), true);
     process.exit();
 }
 

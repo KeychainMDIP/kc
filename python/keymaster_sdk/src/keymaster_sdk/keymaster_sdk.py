@@ -2,12 +2,20 @@ import os
 import requests
 import json
 
-_base_url = os.environ.get("KC_KEYMASTER_URL", "http://localhost:4226")
-_keymaster_api = _base_url + "/api/v1"
+
+_UNSET = object()
 
 
 class KeymasterError(Exception):
     """An error occurred while communicating with the Keymaster API."""
+
+
+def _segment(value):
+    # Requests normalizes standalone dot segments before sending the request.
+    value = str(value)
+    if value in ("", ".", ".."):
+        raise KeymasterError("Expected a non-empty path segment other than '.' or '..'")
+    return requests.utils.quote(value, safe="")
 
 
 def proxy_request(method, url, **kwargs):
@@ -35,9 +43,11 @@ def proxy_request(method, url, **kwargs):
 
 
 def set_url(new_url: str):
-    global _base_url, _keymaster_api
-    _base_url = new_url
-    _keymaster_api = _base_url + "/api/v1"
+    global _keymaster_api
+    _keymaster_api = new_url.rstrip("/") + "/api/v1"
+
+
+set_url(os.environ.get("KC_KEYMASTER_URL", "http://localhost:4226"))
 
 
 def is_ready():
@@ -67,25 +77,29 @@ def set_current_id(name):
 
 
 def remove_id(identifier):
-    response = proxy_request("DELETE", f"{_keymaster_api}/ids/{identifier}")
+    response = proxy_request("DELETE", f"{_keymaster_api}/ids/{_segment(identifier)}")
     return response["ok"]
 
 
 def rename_id(identifier, name):
     response = proxy_request(
-        "POST", f"{_keymaster_api}/ids/{identifier}/rename", json={"name": name}
+        "POST",
+        f"{_keymaster_api}/ids/{_segment(identifier)}/rename",
+        json={"name": name},
     )
     return response["ok"]
 
 
 def backup_id(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/ids/{identifier}/backup")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/ids/{_segment(identifier)}/backup"
+    )
     return response["ok"]
 
 
 def recover_id(did):
     response = proxy_request(
-        "POST", f"{_keymaster_api}/ids/{did}/recover", json={"did": did}
+        "POST", f"{_keymaster_api}/ids/{_segment(did)}/recover", json={"did": did}
     )
     return response["recovered"]
 
@@ -182,7 +196,7 @@ def list_registries():
 
 
 def resolve_did(name):
-    response = proxy_request("GET", f"{_keymaster_api}/did/{name}")
+    response = proxy_request("GET", f"{_keymaster_api}/did/{_segment(name)}")
     return response["docs"]
 
 
@@ -199,7 +213,7 @@ def resolve_asset(name, options=None):
         for key, value in (options or {}).items()
     }
     response = proxy_request(
-        "GET", f"{_keymaster_api}/assets/{name}", params=params
+        "GET", f"{_keymaster_api}/assets/{_segment(name)}", params=params
     )
     return response["asset"]
 
@@ -214,40 +228,43 @@ def create_schema(schema, options=None):
 
 
 def get_schema(identifier):
-    response = proxy_request("GET", f"{_keymaster_api}/schemas/{identifier}")
+    response = proxy_request("GET", f"{_keymaster_api}/schemas/{_segment(identifier)}")
     return response["schema"]
 
 
 def set_schema(identifier, schema):
     response = proxy_request(
-        "PUT", f"{_keymaster_api}/schemas/{identifier}", json={"schema": schema}
+        "PUT",
+        f"{_keymaster_api}/schemas/{_segment(identifier)}",
+        json={"schema": schema},
     )
     return response["ok"]
 
 
 def test_schema(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/schemas/{identifier}/test")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/schemas/{_segment(identifier)}/test"
+    )
     return response["test"]
 
 
 def list_schemas(owner=None):
-    if owner is None:
-        owner = ""
     response = proxy_request(
-        "GET",
-        f"{_keymaster_api}/schemas?owner={owner}",
+        "GET", f"{_keymaster_api}/schemas", params={"owner": owner}
     )
     return response["schemas"]
 
 
 def test_agent(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/agents/{identifier}/test")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/agents/{_segment(identifier)}/test"
+    )
     return response["test"]
 
 
 def create_template(id):
     response = proxy_request(
-        "POST", f"{_keymaster_api}/schemas/{id}/template", json={"id": id}
+        "POST", f"{_keymaster_api}/schemas/{_segment(id)}/template", json={"id": id}
     )
     return response["template"]
 
@@ -279,7 +296,7 @@ def send_credential(did, options=None):
         options = {}
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/credentials/issued/{did}/send",
+        f"{_keymaster_api}/credentials/issued/{_segment(did)}/send",
         json={"options": options},
     )
     return response["did"]
@@ -288,7 +305,7 @@ def send_credential(did, options=None):
 def update_credential(did, credential):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/credentials/issued/{did}",
+        f"{_keymaster_api}/credentials/issued/{_segment(did)}",
         json={"credential": credential},
     )
     return response["ok"]
@@ -297,7 +314,7 @@ def update_credential(did, credential):
 def get_credential(did):
     response = proxy_request(
         "GET",
-        f"{_keymaster_api}/credentials/held/{did}",
+        f"{_keymaster_api}/credentials/held/{_segment(did)}",
     )
     return response["credential"]
 
@@ -316,7 +333,7 @@ def publish_credential(did, options=None):
         options = {}
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/credentials/held/{did}/publish",
+        f"{_keymaster_api}/credentials/held/{_segment(did)}/publish",
         json={"options": options},
     )
     return response["ok"]
@@ -325,7 +342,7 @@ def publish_credential(did, options=None):
 def unpublish_credential(did):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/credentials/held/{did}/unpublish",
+        f"{_keymaster_api}/credentials/held/{_segment(did)}/unpublish",
     )
     return response["ok"]
 
@@ -333,7 +350,7 @@ def unpublish_credential(did):
 def remove_credential(did):
     response = proxy_request(
         "DELETE",
-        f"{_keymaster_api}/credentials/held/{did}",
+        f"{_keymaster_api}/credentials/held/{_segment(did)}",
     )
     return response["ok"]
 
@@ -341,7 +358,7 @@ def remove_credential(did):
 def revoke_credential(did):
     response = proxy_request(
         "DELETE",
-        f"{_keymaster_api}/credentials/issued/{did}",
+        f"{_keymaster_api}/credentials/issued/{_segment(did)}",
     )
     return response["ok"]
 
@@ -398,12 +415,12 @@ def add_name(name, did):
 
 
 def get_name(name):
-    response = proxy_request("GET", f"{_keymaster_api}/names/{name}")
+    response = proxy_request("GET", f"{_keymaster_api}/names/{_segment(name)}")
     return response["did"]
 
 
 def remove_name(name):
-    response = proxy_request("DELETE", f"{_keymaster_api}/names/{name}")
+    response = proxy_request("DELETE", f"{_keymaster_api}/names/{_segment(name)}")
     return response["ok"]
 
 
@@ -429,8 +446,10 @@ def create_response(challenge, options=None):
     return response["did"]
 
 
-def verify_response(response, options=None, publish=True):
-    options = {**(options or {}), "publish": publish}
+def verify_response(response, options=None, publish=_UNSET):
+    options = {"publish": True, **(options or {})}
+    if publish is not _UNSET:
+        options["publish"] = publish
     response = proxy_request(
         "POST",
         f"{_keymaster_api}/response/verify",
@@ -453,7 +472,7 @@ def create_group(name, options=None):
 def get_group(group):
     response = proxy_request(
         "GET",
-        f"{_keymaster_api}/groups/{group}",
+        f"{_keymaster_api}/groups/{_segment(group)}",
     )
     return response["group"]
 
@@ -461,7 +480,7 @@ def get_group(group):
 def add_group_member(group, member):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/groups/{group}/add",
+        f"{_keymaster_api}/groups/{_segment(group)}/add",
         json={"group": group, "member": member},
     )
     return response["ok"]
@@ -470,7 +489,7 @@ def add_group_member(group, member):
 def remove_group_member(group, member):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/groups/{group}/remove",
+        f"{_keymaster_api}/groups/{_segment(group)}/remove",
         json={"group": group, "member": member},
     )
     return response["ok"]
@@ -479,18 +498,15 @@ def remove_group_member(group, member):
 def test_group(group, member):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/groups/{group}/test",
+        f"{_keymaster_api}/groups/{_segment(group)}/test",
         json={"group": group, "member": member},
     )
     return response["test"]
 
 
 def list_groups(owner=None):
-    if owner is None:
-        owner = ""
     response = proxy_request(
-        "GET",
-        f"{_keymaster_api}/groups?owner={owner}",
+        "GET", f"{_keymaster_api}/groups", params={"owner": owner}
     )
     return response["groups"]
 
@@ -542,8 +558,7 @@ def create_poll(poll, options=None):
 
 def list_polls(owner=None):
     response = proxy_request(
-        "GET",
-        f"{_keymaster_api}/polls?owner={owner}",
+        "GET", f"{_keymaster_api}/polls", params={"owner": owner}
     )
     return response["polls"]
 
@@ -551,20 +566,22 @@ def list_polls(owner=None):
 def get_poll(poll):
     response = proxy_request(
         "GET",
-        f"{_keymaster_api}/polls/{poll}",
+        f"{_keymaster_api}/polls/{_segment(poll)}",
     )
     return response["poll"]
 
 
 def test_poll(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/polls/{identifier}/test")
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/polls/{_segment(identifier)}/test"
+    )
     return response["test"]
 
 
 def view_poll(poll):
     response = proxy_request(
         "GET",
-        f"{_keymaster_api}/polls/{poll}/view",
+        f"{_keymaster_api}/polls/{_segment(poll)}/view",
     )
     return response["poll"]
 
@@ -574,7 +591,7 @@ def vote_poll(poll, vote, options=None):
         options = {}
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/polls/{poll}/vote",
+        f"{_keymaster_api}/polls/{_segment(poll)}/vote",
         json={"poll": poll, "vote": vote, "options": options},
     )
     return response["did"]
@@ -592,27 +609,28 @@ def publish_poll(poll, options=None):
         options = {}
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/polls/{poll}/publish",
+        f"{_keymaster_api}/polls/{_segment(poll)}/publish",
         json={"options": options},
     )
     return response["ok"]
 
 
 def unpublish_poll(poll):
-    response = proxy_request("POST", f"{_keymaster_api}/polls/{poll}/unpublish")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/polls/{_segment(poll)}/unpublish"
+    )
     return response["ok"]
 
 
 def revoke_did(did):
-    response = proxy_request("DELETE", f"{_keymaster_api}/did/{did}")
+    response = proxy_request("DELETE", f"{_keymaster_api}/did/{_segment(did)}")
     return response["ok"]
 
 
 def list_dmail(owner=None):
-    url = f"{_keymaster_api}/dmail"
-    if owner:
-        url = f"{url}?owner={owner}"
-    response = proxy_request("GET", url)
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/dmail", params={"owner": owner}
+    )
     return response["dmail"]
 
 
@@ -637,40 +655,44 @@ def import_dmail(did):
 
 
 def get_dmail_message(identifier):
-    response = proxy_request("GET", f"{_keymaster_api}/dmail/{identifier}")
+    response = proxy_request("GET", f"{_keymaster_api}/dmail/{_segment(identifier)}")
     return response["message"]
 
 
 def update_dmail(identifier, message):
     response = proxy_request(
         "PUT",
-        f"{_keymaster_api}/dmail/{identifier}",
+        f"{_keymaster_api}/dmail/{_segment(identifier)}",
         json={"message": message},
     )
     return response["ok"]
 
 
 def remove_dmail(identifier):
-    response = proxy_request("DELETE", f"{_keymaster_api}/dmail/{identifier}")
+    response = proxy_request("DELETE", f"{_keymaster_api}/dmail/{_segment(identifier)}")
     return response["ok"]
 
 
 def send_dmail(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/dmail/{identifier}/send")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/dmail/{_segment(identifier)}/send"
+    )
     return response["did"]
 
 
 def file_dmail(identifier, tags):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/dmail/{identifier}/file",
+        f"{_keymaster_api}/dmail/{_segment(identifier)}/file",
         json={"tags": tags},
     )
     return response["ok"]
 
 
 def list_dmail_attachments(identifier):
-    response = proxy_request("GET", f"{_keymaster_api}/dmail/{identifier}/attachments")
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/dmail/{_segment(identifier)}/attachments"
+    )
     return response["attachments"]
 
 
@@ -681,15 +703,14 @@ def add_dmail_attachment(identifier, name, data):
         with open(data, "rb") as f:
             raw = f.read()
 
-    safe_name = str(name).replace("\\", "\\\\").replace('"', '\\"')
     headers = {
         "Content-Type": "application/octet-stream",
-        "X-Options": f'{{"name":"{safe_name}"}}',
+        "X-Options": json.dumps({"name": str(name)}),
     }
 
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/dmail/{identifier}/attachments",
+        f"{_keymaster_api}/dmail/{_segment(identifier)}/attachments",
         data=raw,
         headers=headers,
     )
@@ -697,17 +718,15 @@ def add_dmail_attachment(identifier, name, data):
 
 
 def remove_dmail_attachment(identifier, name):
-    safe = requests.utils.quote(str(name), safe="")
     response = proxy_request(
         "DELETE",
-        f"{_keymaster_api}/dmail/{identifier}/attachments/{safe}",
+        f"{_keymaster_api}/dmail/{_segment(identifier)}/attachments/{_segment(name)}",
     )
     return response["ok"]
 
 
 def get_dmail_attachment(identifier, name):
-    safe = requests.utils.quote(str(name), safe="")
-    url = f"{_keymaster_api}/dmail/{identifier}/attachments/{safe}"
+    url = f"{_keymaster_api}/dmail/{_segment(identifier)}/attachments/{_segment(name)}"
     resp = requests.get(url)
     try:
         resp.raise_for_status()
@@ -730,7 +749,7 @@ def create_notice(message, options=None):
 def update_notice(identifier, message):
     response = proxy_request(
         "PUT",
-        f"{_keymaster_api}/notices/{identifier}",
+        f"{_keymaster_api}/notices/{_segment(identifier)}",
         json={"message": message},
     )
     return response["ok"]
@@ -753,35 +772,41 @@ def create_group_vault(options=None):
 
 
 def get_group_vault(identifier):
-    response = proxy_request("GET", f"{_keymaster_api}/groupVaults/{identifier}")
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/groupVaults/{_segment(identifier)}"
+    )
     return response["groupVault"]
 
 
 def test_group_vault(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/groupVaults/{identifier}/test")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/groupVaults/{_segment(identifier)}/test"
+    )
     return response["test"]
 
 
 def add_group_vault_member(vault_id, member_id):
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/groupVaults/{vault_id}/members",
+        f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/members",
         json={"memberId": member_id},
     )
     return response["ok"]
 
 
 def remove_group_vault_member(vault_id, member_id):
-    safe_member = requests.utils.quote(str(member_id), safe="")
     response = proxy_request(
         "DELETE",
-        f"{_keymaster_api}/groupVaults/{vault_id}/members/{safe_member}",
+        f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/members/"
+        f"{_segment(member_id)}",
     )
     return response["ok"]
 
 
 def list_group_vault_members(vault_id):
-    response = proxy_request("GET", f"{_keymaster_api}/groupVaults/{vault_id}/members")
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/members"
+    )
     return response["members"]
 
 
@@ -792,14 +817,13 @@ def add_group_vault_item(vault_id, name, data):
         with open(data, "rb") as f:
             raw = f.read()
 
-    safe_name = str(name).replace("\\", "\\\\").replace('"', '\\"')
     headers = {
         "Content-Type": "application/octet-stream",
-        "X-Options": f'{{"name":"{safe_name}"}}',
+        "X-Options": json.dumps({"name": str(name)}),
     }
     response = proxy_request(
         "POST",
-        f"{_keymaster_api}/groupVaults/{vault_id}/items",
+        f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/items",
         data=raw,
         headers=headers,
     )
@@ -807,22 +831,22 @@ def add_group_vault_item(vault_id, name, data):
 
 
 def remove_group_vault_item(vault_id, name):
-    safe = requests.utils.quote(str(name), safe="")
     response = proxy_request(
         "DELETE",
-        f"{_keymaster_api}/groupVaults/{vault_id}/items/{safe}",
+        f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/items/{_segment(name)}",
     )
     return response["ok"]
 
 
 def list_group_vault_items(vault_id):
-    response = proxy_request("GET", f"{_keymaster_api}/groupVaults/{vault_id}/items")
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/items"
+    )
     return response["items"]
 
 
 def get_group_vault_item(vault_id, name):
-    safe = requests.utils.quote(str(name), safe="")
-    url = f"{_keymaster_api}/groupVaults/{vault_id}/items/{safe}"
+    url = f"{_keymaster_api}/groupVaults/{_segment(vault_id)}/items/{_segment(name)}"
     resp = requests.get(url)
     try:
         resp.raise_for_status()
@@ -832,8 +856,7 @@ def get_group_vault_item(vault_id, name):
 
 
 def get_cas_data(cid):
-    safe_cid = requests.utils.quote(str(cid), safe="")
-    url = f"{_keymaster_api}/cas/data/{safe_cid}"
+    url = f"{_keymaster_api}/cas/data/{_segment(cid)}"
     resp = requests.get(url)
     try:
         resp.raise_for_status()
@@ -858,7 +881,9 @@ def create_image(data, options=None):
 
 def update_image(identifier, data):
     headers = {"Content-Type": "application/octet-stream"}
-    resp = requests.put(f"{_keymaster_api}/images/{identifier}", data=data, headers=headers)
+    resp = requests.put(
+        f"{_keymaster_api}/images/{_segment(identifier)}", data=data, headers=headers
+    )
     try:
         resp.raise_for_status()
     except requests.HTTPError:
@@ -867,12 +892,14 @@ def update_image(identifier, data):
 
 
 def get_image(identifier):
-    response = proxy_request("GET", f"{_keymaster_api}/images/{identifier}")
+    response = proxy_request("GET", f"{_keymaster_api}/images/{_segment(identifier)}")
     return response["image"]
 
 
 def test_image(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/images/{identifier}/test")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/images/{_segment(identifier)}/test"
+    )
     return response["test"]
 
 
@@ -896,7 +923,9 @@ def update_document(identifier, data, options=None):
     headers = {"Content-Type": "application/octet-stream"}
     if options:
         headers["X-Options"] = json.dumps(options)
-    resp = requests.put(f"{_keymaster_api}/documents/{identifier}", data=data, headers=headers)
+    resp = requests.put(
+        f"{_keymaster_api}/documents/{_segment(identifier)}", data=data, headers=headers
+    )
     try:
         resp.raise_for_status()
     except requests.HTTPError:
@@ -905,10 +934,14 @@ def update_document(identifier, data, options=None):
 
 
 def get_document(identifier):
-    response = proxy_request("GET", f"{_keymaster_api}/documents/{identifier}")
+    response = proxy_request(
+        "GET", f"{_keymaster_api}/documents/{_segment(identifier)}"
+    )
     return response["document"]
 
 
 def test_document(identifier):
-    response = proxy_request("POST", f"{_keymaster_api}/documents/{identifier}/test")
+    response = proxy_request(
+        "POST", f"{_keymaster_api}/documents/{_segment(identifier)}/test"
+    )
     return response["test"]
