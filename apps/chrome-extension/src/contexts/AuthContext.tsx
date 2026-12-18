@@ -1,90 +1,102 @@
-import React, { createContext, ReactNode, useContext, useState } from "react";
+import React, { createContext, ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { useVariablesContext } from "./VariablesProvider";
+import { useSnackbar } from "./SnackbarProvider";
+import { matchesCallback, type StoredCallback } from "../utils/responseCallback";
 
 interface AuthContextValue {
     authDID: string;
-    setAuthDID: (value: string) => Promise<void>;
+    setAuthDID: (value: string) => void;
     callback: string;
-    setCallback: (value: string) => Promise<void>;
+    setCallback: (url: string, response: string) => Promise<void>;
+    clearCallback: () => Promise<void>;
+    invalidateCallback: () => void;
+    interaction: React.RefObject<number>;
     response: string;
-    setResponse: (value: string) => Promise<void>;
-    disableSendResponse: boolean;
-    setDisableSendResponse: (value: boolean) => Promise<void>;
+    setResponse: (value: string) => void;
     challenge: string;
-    setChallenge: (value: string) => Promise<void>;
-    refreshAuthStored: (state: Record<string, any>) => Promise<void>;
+    setChallenge: (value: string) => void;
+    refreshAuthStored: (state: Record<string, any>) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-    const [authDID, setAuthDIDState] = useState<string>("");
-    const [callback, setCallbackState] = useState<string>("");
-    const [challenge, setChallengeState] = useState<string>("");
-    const [response, setResponseState] = useState<string>("");
-    const [disableSendResponse, setDisableSendResponseState] = useState<boolean>(true);
-    const { storeState } = useVariablesContext();
+    const [authDID, setAuthDIDState] = useState("");
+    const [target, setTarget] = useState<StoredCallback>();
+    const [challenge, setChallengeState] = useState("");
+    const [response, setResponseState] = useState("");
+    const interaction = useRef(0);
+    const { currentId, currentDID, storeState } = useVariablesContext();
+    const { setError } = useSnackbar();
 
-    async function setCallback(value: string) {
-        setCallbackState(value);
-        await storeState("callback", value);
+    function clearCallback() {
+        setTarget(undefined);
+        return storeState("responseCallback", "");
     }
 
-    async function setResponse(value: string) {
+    function invalidateCallback() {
+        interaction.current++;
+        clearCallback().catch(setError);
+    }
+
+    function setCallback(url: string, response: string) {
+        const next = { url, response, challenge, currentId, currentDID };
+        setTarget(next);
+        return storeState("responseCallback", next);
+    }
+
+    function setResponse(value: string) {
         setResponseState(value);
-        await storeState("response", value);
+        storeState("response", value).catch(setError);
     }
 
-    async function setDisableSendResponse(value: boolean) {
-        setDisableSendResponseState(value);
-        await storeState("disableSendResponse", value);
-    }
-
-    async function setAuthDID(value: string) {
+    function setAuthDID(value: string) {
         setAuthDIDState(value);
-        await storeState("authDID", value);
+        storeState("authDID", value).catch(setError);
     }
 
-    async function setChallenge(value: string) {
+    function setChallenge(value: string) {
+        invalidateCallback();
         setChallengeState(value);
-        await storeState("challenge", value);
+        storeState("challenge", value).catch(setError);
     }
 
-    async function refreshAuthStored(state: Record<string, any>) {
-        if (state.challenge) {
-            setChallengeState(state.challenge);
+    function refreshAuthStored(state: Record<string, any>) {
+        // An incoming challenge or user edit takes precedence over a late popup restore.
+        if (interaction.current) {
+            return;
         }
-
-        if (state.authDID) {
-            setAuthDIDState(state.authDID);
-        }
-
-        if (state.callback) {
-            setCallbackState(state.callback);
-        }
-
-        if (state.response) {
-            setResponseState(state.response);
-        }
-
-        if (typeof state.disableSendResponse !== "undefined") {
-            setDisableSendResponseState(state.disableSendResponse);
-        }
+        setChallengeState(state.challenge || "");
+        setResponseState(state.response || "");
+        setAuthDIDState(state.authDID || "");
+        setTarget(state.responseCallback || undefined);
     }
+
+    const identity = useRef({ currentId, currentDID });
+    useLayoutEffect(() => {
+        const previous = identity.current;
+        identity.current = { currentId, currentDID };
+        if ((previous.currentId && previous.currentId !== currentId) ||
+            (previous.currentDID && previous.currentDID !== currentDID)) {
+            invalidateCallback();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentId, currentDID]);
 
     const value: AuthContextValue = {
         authDID,
         setAuthDID,
-        callback,
+        callback: matchesCallback(target, challenge, response, currentId, currentDID) ? target.url : "",
         setCallback,
+        clearCallback,
+        invalidateCallback,
+        interaction,
         response,
         setResponse,
-        disableSendResponse,
-        setDisableSendResponse,
         challenge,
         setChallenge,
         refreshAuthStored,
-    }
+    };
 
     return (
         <AuthContext.Provider value={value}>

@@ -1,5 +1,6 @@
 const config = {
     transform: {
+        '/apps/(chrome-extension|react-wallet)/src/.+\\.ts$': '<rootDir>/tests/wallets/transform.cjs',
         '^.+\\.ts$': [
             'ts-jest',
             {

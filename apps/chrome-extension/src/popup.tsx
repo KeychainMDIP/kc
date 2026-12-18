@@ -5,7 +5,7 @@ import PopupContent from "./components/PopupContent";
 import "./static/extension.css";
 
 const PopupUI = () => {
-    const [pendingAuth, setPendingAuth] = useState<string>("");
+    const [pendingAuth, setPendingAuth] = useState<{ challenge: string }>();
     const [pendingCredential, setPendingCredential] = useState<string>("");
 
     useEffect(() => {
@@ -15,7 +15,7 @@ const PopupUI = () => {
             sendResponse: (response?: any) => void
         ) => {
             if (message.action === "SHOW_POPUP_AUTH") {
-                setPendingAuth(message.challenge);
+                setPendingAuth({ challenge: message.challenge });
                 sendResponse({ success: true });
             } else if (message.action === "SHOW_POPUP_CREDENTIAL") {
                 setPendingCredential(message.credential);
