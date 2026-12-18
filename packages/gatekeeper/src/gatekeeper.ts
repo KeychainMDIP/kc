@@ -1,3 +1,4 @@
+import type { default as DbPostgres, ResolutionHead } from './db/postgres.js';
 import GatekeeperCipher from './gatekeeper-cipher.js';
 import { copyJSON, compareOrdinals } from '@mdip/common/utils';
 import { isValidDID, generateCID } from '@mdip/ipfs/utils';
@@ -105,8 +106,16 @@ class InvalidDatabaseSignatureError extends Error {
     constructor(readonly did: string) { super(`Invalid stored signature for ${did}`); }
 }
 
+type IncrementalStore = Pick<DbPostgres, 'readHead' | 'appendWithConfirmation'>;
+
+interface AppendBase {
+    doc: MdipDocument;
+    token: ResolutionHead['token'];
+}
+
 export default class Gatekeeper implements GatekeeperInterface {
     private db: GatekeeperDb;
+    private readonly incremental?: IncrementalStore;
     private stagedEvents: QueuedGatekeeperEvent[];
     private pendingEvents: QueuedGatekeeperEvent[];
     private readonly eventStates: Map<string, EventQueueRecord>;
@@ -147,6 +156,8 @@ export default class Gatekeeper implements GatekeeperInterface {
             throw new InvalidParameterError('missing options.db');
         }
         this.db = options.db;
+        const store = this.db as GatekeeperDb & Partial<IncrementalStore>;
+        if (store.readHead && store.appendWithConfirmation) this.incremental = store as IncrementalStore;
 
         this.log = options.console
             ? createConsoleLogger(options.console)
@@ -328,8 +339,15 @@ export default class Gatekeeper implements GatekeeperInterface {
         return row.did.startsWith('did:') ? row.did : `${this.didPrefix}:${row.suffix}`;
     }
 
+    private async resolveForExpiration(did: string): Promise<MdipDocument> {
+        // Destructive checks always replay the authoritative history.
+        return this.incremental && isValidDID(did)
+            ? this.resolveHistory(did, await this.db.getEvents(did))
+            : this.resolveDID(did);
+    }
+
     private async currentExpiration(did: string): Promise<{ doc: MdipDocument; expiresAt?: number }> {
-        const doc = await this.resolveDID(did);
+        const doc = await this.resolveForExpiration(did);
         if (doc.didResolutionMetadata?.error) throw new Error(`Cannot resolve expiration candidate ${did}`);
         const time = doc.mdip?.validUntil ? Date.parse(doc.mdip.validUntil) : NaN;
         return { doc, expiresAt: Number.isFinite(time) ? time : undefined };
@@ -500,7 +518,7 @@ export default class Gatekeeper implements GatekeeperInterface {
                 const childDID = this.lifecycleDID(child);
                 try {
                     const currentChild = await this.db.getLifecycle(childDID);
-                    const childDoc = await this.resolveDID(childDID);
+                    const childDoc = await this.resolveForExpiration(childDID);
                     if (childDoc.didResolutionMetadata?.error === 'notFound') {
                         job.dependentCursor = child.suffix;
                         continue;
@@ -849,11 +867,14 @@ export default class Gatekeeper implements GatekeeperInterface {
             const doc = events === undefined
                 ? await this.resolveDID(operation.did)
                 : await this.resolveHistory(operation.did, copyJSON(events));
-            const valid = await this.verifyUpdateOperation(operation, doc);
-            return valid && !(await this.operationIntroducesControllerCycle(operation));
+            return this.verifyIncomingUpdate(operation, doc);
         }
 
         return false;
+    }
+
+    private async verifyIncomingUpdate(operation: Operation, doc: MdipDocument): Promise<boolean> {
+        return await this.verifyUpdateOperation(operation, doc) && !(await this.operationIntroducesControllerCycle(operation));
     }
 
     verifyDIDFormat(did: string): boolean {
@@ -1252,11 +1273,27 @@ export default class Gatekeeper implements GatekeeperInterface {
         did?: string,
         options?: ResolveDIDOptions
     ): Promise<MdipDocument> {
-        const events = did && isValidDID(did)
-            ? await this.db.getEvents(did)
-            : [];
+        if (!did || !isValidDID(did)) return this.resolveHistory(did, [], options);
+        if (this.incremental && !options?.verify && !options?.confirm &&
+            options?.versionTime === undefined && options?.versionSequence === undefined) {
+            const head = await this.incremental.readHead(did);
+            if (head?.token.seq === 0) return this.resolveHistory(did, [head.anchor]);
+            if (head) {
+                const doc = await this.resolveHead(did, head);
+                if (doc) return doc;
+            }
+        }
+        return this.resolveHistory(did, await this.db.getEvents(did), options);
+    }
 
-        return this.resolveHistory(did, events, options);
+    private async resolveHead(did: string, head: ResolutionHead): Promise<MdipDocument | undefined> {
+        if (head.confirmed === null || head.tip.operation.type !== 'update') return;
+        // Updates replace the whole document. Only version and confirmation depend on the skipped rows.
+        const doc = await this.resolveHistory(did, [head.anchor, head.tip]);
+        if (!doc.didDocumentMetadata || doc.didResolutionMetadata?.error) return;
+        doc.didDocumentMetadata.version = String(head.token.seq + 1);
+        doc.didDocumentMetadata.confirmed = head.confirmed;
+        return doc;
     }
 
     private async resolveHistory(
@@ -1277,13 +1314,80 @@ export default class Gatekeeper implements GatekeeperInterface {
         });
     }
 
+    private canSummarizeEvent(event: GatekeeperEvent): boolean {
+        return !event.blockchain && !event.operation.blockid && typeof event.time === 'string' &&
+            this.verifyDateFormat(event.time) && typeof event.registry === 'string';
+    }
+
+    private async canSummarizePrefix(did: string, events: GatekeeperEvent[], previd: string): Promise<boolean> {
+        const create = events[0].operation;
+        if (create.type !== 'create' || !this.verifyDateFormat(create.created) || !create.mdip ||
+            !ValidVersions.includes(create.mdip.version) || !ValidTypes.includes(create.mdip.type) ||
+            !ValidRegistries.includes(create.mdip.registry) ||
+            (create.mdip.prefix !== undefined && !isValidDIDPrefix(create.mdip.prefix))) return false;
+
+        let prior: MdipDocument = { mdip: create.mdip, didDocument: { id: did } };
+        let previous: string | undefined;
+        const seen = new Set<string>();
+        for (const event of events) {
+            const op = event.operation;
+            if (!this.canSummarizeEvent(event) || (event.did !== undefined &&
+                (!isValidDID(event.did) || this.didKey(event.did) !== this.didKey(did)))) return false;
+            const cid = await this.historicalOperationCID(op);
+            if ((event.opid && event.opid !== cid) || seen.has(cid)) return false;
+            if (previous === undefined) {
+                if (this.didKey(did) !== cid) return false;
+            } else {
+                if (op.type !== 'update' || !op.did || !isValidDID(op.did) || !this.verifyUpdateOperationStructure(op, prior) ||
+                    (op.previd !== undefined && op.previd !== previous)) return false;
+                prior = op.doc!;
+            }
+            seen.add(cid);
+            previous = cid;
+        }
+        return previous === previd;
+    }
+
+    private async readForAppend(did: string, event: GatekeeperEvent): Promise<AppendBase | GatekeeperEvent[]> {
+        const op = event.operation;
+        if (this.incremental && op.type === 'update' && op.did === did && op.previd &&
+            isValidDID(did) && this.canSummarizeEvent(event)) {
+            const head = await this.incremental.readHead(did);
+            if (head && head.confirmed !== null) {
+                const tipId = head.tip.opid || await this.historicalOperationCID(head.tip.operation);
+                // No earlier operation in a unique linked prefix can point to its current tip.
+                if (op.previd === tipId) {
+                    const doc = await this.resolveHead(did, head);
+                    if (doc) return { doc, token: head.token };
+                }
+            } else if (head) {
+                const events = head.token.seq === 0 ? [head.anchor] : await this.db.getEvents(did);
+                if (events.length === head.token.seq + 1 && await this.canSummarizePrefix(did, events, op.previd)) {
+                    return { doc: await this.resolveHistory(did, events), token: head.token };
+                }
+                return events;
+            }
+        }
+        return this.db.getEvents(did);
+    }
+
+    private appendLinked(did: string, event: GatekeeperEvent, base: AppendBase, queues: string[]): Promise<number> {
+        const confirmed = base.doc.didDocumentMetadata?.confirmed === true && event.registry === base.doc.mdip!.registry;
+        return this.mutateDID(did, () => this.incremental!.appendWithConfirmation(did, event, queues, confirmed, base.token));
+    }
+
     async updateDID(operation: Operation): Promise<boolean> {
         if (!operation.did) {
             throw new InvalidOperationError('missing operation.did')
         }
 
-        return this.withDidLock(operation.did, () => this.withControllerGraphLock(async () => {
-            const doc = await this.resolveDID(operation.did);
+        const did = operation.did;
+        if (this.incremental) operation = copyJSON(operation);
+        return this.withDidLock(did, () => this.withControllerGraphLock(async () => {
+            const event = { registry: 'local', time: operation.signature?.signed || '', ordinal: [0], operation, did };
+            const base = this.incremental && isValidDID(did) ? await this.readForAppend(did, event) : undefined;
+            const doc = !base ? await this.resolveDID(did)
+                : Array.isArray(base) ? await this.resolveHistory(did, base) : base.doc;
 
             const updateValid = await this.verifyUpdateOperation(operation, doc);
 
@@ -1307,13 +1411,13 @@ export default class Gatekeeper implements GatekeeperInterface {
                 throw new InvalidOperationError(`registry ${registry} not supported`);
             }
 
-            await this.mutateDID(operation.did!, () => this.db.addEventAndQueue(operation.did!, {
-                registry: 'local',
-                time: operation.signature?.signed || '',
-                ordinal: [0],
-                operation,
-                did: operation.did
-            }, this.publicationRegistries(registry)));
+            const queues = this.publicationRegistries(registry);
+            if (base && !Array.isArray(base)) {
+                if (operation.did !== did) return false;
+                await this.appendLinked(did, event, base, queues);
+            } else {
+                await this.mutateDID(did, () => this.db.addEventAndQueue(did, event, queues));
+            }
             await this.checkQueueCapacity(registry);
 
             return true;
@@ -1413,7 +1517,8 @@ export default class Gatekeeper implements GatekeeperInterface {
     }
 
     async importEvent(event: GatekeeperEvent): Promise<ImportStatus> {
-        this.deferredDependencies.delete(event);
+        const source = event;
+        this.deferredDependencies.delete(source);
         try {
             if (!event.did) {
                 if (event.operation.did) {
@@ -1424,6 +1529,7 @@ export default class Gatekeeper implements GatekeeperInterface {
                 }
             }
 
+            if (this.incremental && event.operation.type === 'update') event = copyJSON(event);
             const did = event.did;
             if (!did || !(await this.didMatchesOperation(did, event.operation))) {
                 return ImportStatus.REJECTED;
@@ -1431,13 +1537,19 @@ export default class Gatekeeper implements GatekeeperInterface {
 
             return await this.withDidLock(did, () => this.withControllerGraphLock(async () => {
                 const lockedDid = did;
-                const currentEvents = await this.db.getEvents(lockedDid);
+                const currentEvents = await this.readForAppend(lockedDid, event);
 
                 const eventOperationCid = await this.generateCID(event.operation);
                 if (event.opid !== undefined && event.opid !== eventOperationCid) {
                     return ImportStatus.REJECTED;
                 }
-                event.opid = eventOperationCid;
+                source.opid = event.opid = eventOperationCid;
+                if (!Array.isArray(currentEvents)) {
+                    if (!(await this.verifyIncomingUpdate(event.operation, currentEvents.doc)) ||
+                        !(await this.didMatchesOperation(lockedDid, event.operation))) return ImportStatus.REJECTED;
+                    await this.appendLinked(lockedDid, event, currentEvents, []);
+                    return ImportStatus.ADDED;
+                }
                 let opMatchIndex = -1;
 
                 for (let i = 0; i < currentEvents.length; i++) {
@@ -1509,7 +1621,7 @@ export default class Gatekeeper implements GatekeeperInterface {
                     const idMatch = currentEvents.find(item => item.opid === event.operation.previd);
 
                     if (!idMatch) {
-                        this.deferredDependencies.set(event, [this.didKey(lockedDid)]);
+                        this.deferredDependencies.set(source, [this.didKey(lockedDid)]);
                         return ImportStatus.DEFERRED;
                     }
 
@@ -1543,7 +1655,7 @@ export default class Gatekeeper implements GatekeeperInterface {
         } catch (error: any) {
             if (error.type === 'Invalid operation') {
                 // Could be an event with a controller DID that hasn't been imported yet
-                this.deferredDependencies.set(event, resolutionDependencies.get(error) ?? ['*']);
+                this.deferredDependencies.set(source, resolutionDependencies.get(error) ?? ['*']);
                 return ImportStatus.DEFERRED;
             }
             throw error;

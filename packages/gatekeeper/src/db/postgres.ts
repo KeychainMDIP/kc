@@ -81,6 +81,18 @@ interface EventRow {
     event: GatekeeperEvent | string | null;
 }
 
+export interface ResolutionHead {
+    token: { seq: number; xmin: string };
+    confirmed: boolean | null;
+    anchor: GatekeeperEvent;
+    tip: GatekeeperEvent;
+}
+
+interface CheckedAppend {
+    confirmed: boolean;
+    expected: ResolutionHead['token'];
+}
+
 interface QueueRow {
     ops: Operation[] | string | null;
 }
@@ -366,6 +378,23 @@ export default class DbPostgres implements GatekeeperDb {
         return parseInt(value, 10);
     }
 
+    private async ensureResolutionColumn(): Promise<void> {
+        const db = this.getExecutor();
+        const { rows: [column] } = await db.query(`SELECT
+            atttypid = 'boolean'::regtype AND NOT attnotnull AND NOT atthasdef AS valid
+            FROM pg_attribute WHERE attrelid = to_regclass('gatekeeper_events')
+                AND attname = 'chain_confirmed' AND NOT attisdropped`);
+        if (column) {
+            if (!column.valid) throw new GatekeeperDatabaseUnavailableError('Expected nullable chain_confirmed boolean without a default');
+            return;
+        }
+        if (this.readOnly) throw new GatekeeperDatabaseUnavailableError('Start the Gatekeeper writer before upgrading readers');
+
+        // The writer holds the schema lock. Only the first upgrade needs an exclusive table lock.
+        await db.query(`SET LOCAL lock_timeout = '${GATEKEEPER_COORDINATION_TIMEOUT_MS}ms';
+            ALTER TABLE gatekeeper_events ADD COLUMN chain_confirmed BOOLEAN`);
+    }
+
     private async ensureSchema(client: PoolClient): Promise<void> {
         await client.query(`
             CREATE TABLE IF NOT EXISTS gatekeeper_events (
@@ -433,6 +462,7 @@ export default class DbPostgres implements GatekeeperDb {
                 PRIMARY KEY (namespace, key)
             );
         `);
+        await this.ensureResolutionColumn();
     }
 
     private async ensureIndexEpoch(client?: PoolClient): Promise<string> {
@@ -593,6 +623,7 @@ export default class DbPostgres implements GatekeeperDb {
             try {
                 await this.withRead(async () => {
                     signal?.throwIfAborted();
+                    await this.ensureResolutionColumn();
                     await this.getIndexEpoch();
                     await this.validateLifecycleForTakeover();
                     signal?.throwIfAborted();
@@ -809,11 +840,36 @@ export default class DbPostgres implements GatekeeperDb {
         }));
     }
 
+    async readHead(did: string): Promise<ResolutionHead | null> {
+        return this.withRead(async () => {
+            const { rows: [head] } = await this.getExecutor().query(
+                `SELECT h.seq, h.revision, h.chain_confirmed, h.event AS tip,
+                        CASE WHEN h.seq > 0 THEN a.event END AS anchor
+                 FROM (SELECT seq, xmin::text AS revision, chain_confirmed, event
+                       FROM gatekeeper_events WHERE namespace = $1 AND id = $2
+                       ORDER BY seq DESC LIMIT 1) h
+                 JOIN gatekeeper_events a ON a.namespace = $1 AND a.id = $2 AND a.seq = 0
+                 WHERE NOT EXISTS (SELECT FROM gatekeeper_events
+                                   WHERE namespace = $1 AND id = $2 AND seq < 0)`,
+                [this.dbName, this.splitSuffix(did)]
+            );
+            if (!head) return null;
+            const tip = this.parseEvent(head.tip);
+            return {
+                token: { seq: head.seq, xmin: head.revision },
+                confirmed: head.chain_confirmed,
+                anchor: head.seq === 0 ? tip : this.parseEvent(head.anchor),
+                tip,
+            };
+        });
+    }
+
     private async addEventStrict(
         executor: Pool | PoolClient,
         did: string,
         id: string,
-        event: GatekeeperEvent
+        event: GatekeeperEvent,
+        check?: CheckedAppend,
     ): Promise<number> {
         const serializedEvent = JSON.stringify(event);
         const lifecycle = projectLifecycle(did, [event]);
@@ -821,10 +877,13 @@ export default class DbPostgres implements GatekeeperDb {
         const result = await executor.query<LengthRow>({
             name: 'gatekeeper-append-event-v1',
             text: `WITH inserted_event AS (
-                INSERT INTO gatekeeper_events (namespace, id, seq, event)
-                SELECT $1, $2, COALESCE(MAX(seq), -1) + 1, $3::jsonb
-                FROM gatekeeper_events
-                WHERE namespace = $1 AND id = $2
+                INSERT INTO gatekeeper_events (namespace, id, seq, event, chain_confirmed)
+                SELECT $1, $2, COALESCE(tip.seq, -1) + 1, $3::jsonb, $8::boolean
+                FROM (SELECT 1) seed LEFT JOIN (
+                    SELECT seq, xmin::text AS revision FROM gatekeeper_events
+                    WHERE namespace = $1 AND id = $2 ORDER BY seq DESC LIMIT 1
+                ) tip ON TRUE
+                WHERE $8::boolean IS NULL OR (tip.seq = $9 AND tip.revision = $10)
                 RETURNING seq
              ), inserted_change AS (
                 INSERT INTO gatekeeper_index_changes
@@ -868,10 +927,12 @@ export default class DbPostgres implements GatekeeperDb {
              SELECT COUNT(*) AS length
              FROM inserted_change`,
             values: [this.dbName, id, serializedEvent, did, lifecycle ? JSON.stringify(lifecycle) : null,
-                event.operation.type, randomUUID()]
+                event.operation.type, randomUUID(), check?.confirmed, check?.expected.seq, check?.expected.xmin]
         });
 
-        return this.toNumber(result.rows[0]?.length ?? 0);
+        const count = this.toNumber(result.rows[0]?.length ?? 0);
+        if (check && !count) throw new GatekeeperDatabaseUnavailableError('DID history changed. Try again');
+        return count;
     }
 
     async addEvent(did: string, event: GatekeeperEvent): Promise<number> {
@@ -879,14 +940,27 @@ export default class DbPostgres implements GatekeeperDb {
     }
 
     async addEventAndQueue(did: string, event: GatekeeperEvent, queueRegistries: string[]): Promise<number> {
+        return this.append(did, event, queueRegistries);
+    }
+
+    async appendWithConfirmation(
+        did: string, event: GatekeeperEvent, queueRegistries: string[],
+        confirmed: boolean, expected: ResolutionHead['token'],
+    ): Promise<number> {
+        if (typeof confirmed !== 'boolean') throw new TypeError('Expected a boolean confirmation');
+        // setEvents replaces every row, so the tip's xmin also catches same-length rewrites.
+        return this.withWrite(() => this.append(did, event, queueRegistries, { confirmed, expected }));
+    }
+
+    private append(did: string, event: GatekeeperEvent, queueRegistries: string[], check?: CheckedAppend): Promise<number> {
         return this.runExclusive(async () => {
             const id = this.splitSuffix(did);
             if (queueRegistries.length === 0) {
-                return this.addEventStrict(this.getExecutor(), did, id, event);
+                return this.addEventStrict(this.getExecutor(), did, id, event, check);
             }
 
             return this.withTx(async client => {
-                const count = await this.addEventStrict(client, did, id, event);
+                const count = await this.addEventStrict(client, did, id, event, check);
                 for (const registry of queueRegistries) {
                     await client.query(
                         `INSERT INTO gatekeeper_queue (namespace, id, ops)
