@@ -1,4 +1,8 @@
 import { createRequire } from 'node:module';
+import { jest } from '@jest/globals';
+import {
+    clampEventPage, defaultEventDates, eventPageCount, eventTimeBounds,
+} from '../../services/explorer/src/events.js';
 import {
     createLatestRequest,
     isRetryableHttpStatus,
@@ -23,6 +27,60 @@ async function waitFor(check: () => boolean) {
         await new Promise(resolve => setImmediate(resolve));
     }
 }
+
+describe('Explorer event filters', () => {
+    it('uses the current UTC date and leap day at midnight on March 1', () => {
+        jest.useFakeTimers({ now: new Date('2024-03-01T00:00:00Z') });
+        try {
+            expect(defaultEventDates()).toEqual({ dateFrom: '2024-02-29', dateTo: '2024-03-01' });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
+    it.each([
+        ['2026-12-15T00:15:00+09:00', '2026-12-13', '2026-12-14'],
+        ['2026-12-31T21:30:00-08:00', '2026-12-31', '2027-01-01'],
+        ['2026-03-08T23:30:00Z', '2026-03-07', '2026-03-08'],
+        ['2026-11-02T00:30:00Z', '2026-11-01', '2026-11-02'],
+    ])('defaults to yesterday and today in UTC at %s', (instant, dateFrom, dateTo) => {
+        expect(defaultEventDates(Date.parse(instant))).toEqual({ dateFrom, dateTo });
+    });
+
+    it('includes both ends of the selected UTC days with strict Search Server bounds', () => {
+        const { updatedAfter, updatedBefore } = eventTimeBounds('2024-02-28', '2024-02-29');
+        const times = [
+            '2024-02-27T23:59:59.999Z',
+            '2024-02-28T00:00:00.000Z',
+            '2024-02-29T23:59:59.999Z',
+            '2024-03-01T00:00:00.000Z',
+        ];
+        expect(times.filter(time => time > updatedAfter! && time < updatedBefore!)).toEqual(times.slice(1, 3));
+    });
+
+    it('leaves cleared dates open-ended', () => {
+        expect(eventTimeBounds('', '2026-12-31')).toStrictEqual({
+            updatedAfter: undefined, updatedBefore: '2027-01-01T00:00:00.000Z',
+        });
+        expect(eventTimeBounds('2026-01-01', '')).toStrictEqual({
+            updatedAfter: '2025-12-31T23:59:59.999Z', updatedBefore: undefined,
+        });
+    });
+
+    it('keeps the last four-digit year visible under text comparison', () => {
+        expect(eventTimeBounds('', '9999-12-30').updatedBefore).toBe('9999-12-31T00:00:00.000Z');
+        expect(eventTimeBounds('', '9999-12-31').updatedBefore).toBeUndefined();
+    });
+
+    it('clamps a disappearing third page without moving an in-range page', () => {
+        expect(clampEventPage(2, 101, 50)).toBe(2);
+        expect(clampEventPage(2, 100, 50)).toBe(1);
+        expect(clampEventPage(2, 49, 50)).toBe(0);
+        expect(clampEventPage(2, 0, 50)).toBe(0);
+        expect(eventPageCount(0, 50)).toBe(1);
+        expect(clampEventPage(0, 101, 50)).toBe(0);
+    });
+});
 
 describe('Explorer browser lifecycle', () => {
     it('accepts a trailing slash on the Events route', () => {
