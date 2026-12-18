@@ -52,6 +52,8 @@ jobs:
             tags: ${{ needs.generate.outputs.REGISTRY }}/keychainmdip/hyperswarm-mediator:${{ needs.generate.outputs.CALVER }}
           - dockerfile: Dockerfile.satoshi
             tags: ${{ needs.generate.outputs.REGISTRY }}/keychainmdip/sat-mediator:${{ needs.generate.outputs.CALVER }}
+          - dockerfile: Dockerfile.satoshi-inscription
+            tags: ${{ needs.generate.outputs.REGISTRY }}/keychainmdip/sat-inscription-mediator:${{ needs.generate.outputs.CALVER }}
           - dockerfile: Dockerfile.cli
             tags: ${{ needs.generate.outputs.REGISTRY }}/keychainmdip/cli:${{ needs.generate.outputs.CALVER }}
           - dockerfile: Dockerfile.explorer
