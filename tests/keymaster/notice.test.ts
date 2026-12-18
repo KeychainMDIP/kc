@@ -348,8 +348,27 @@ describe('importNotice', () => {
         await expect(keymaster.importNotice(notice)).resolves.toBe(true);
         expect(addName).toHaveBeenCalledTimes(1);
         expect(recordNotice).toHaveBeenCalledTimes(1);
-        expect(recordNotice).toHaveBeenCalledWith(notice, [NoticeTags.CREDENTIAL], alice);
+        expect((await keymaster.fetchIdInfo()).notices?.[notice].tags).toStrictEqual([NoticeTags.POLL, NoticeTags.CREDENTIAL]);
         expect(await keymaster.listCredentials()).toStrictEqual([first, second]);
+    });
+
+    it.each([true, false])('stores mixed notice tags in first-seen order (ballot first: %s)', async ballotFirst => {
+        const alice = await keymaster.createId('Alice');
+        const bob = await keymaster.createId('Bob');
+        const roster = await keymaster.createGroup('PollGroup');
+        await keymaster.addGroupMember(roster, alice);
+        const poll = await keymaster.createPoll({ ...await keymaster.pollTemplate(), roster });
+        await keymaster.setCurrentId('Alice');
+        const ballot = await keymaster.votePoll(poll, 1);
+        const dmail = await keymaster.createDmail({ to: [bob], cc: [], subject: 'Vote', body: 'My ballot' });
+        const dids = ballotFirst ? [ballot, poll, dmail] : [dmail, poll, ballot];
+        const notice = await keymaster.createNotice({ to: [bob], dids });
+
+        await keymaster.setCurrentId('Bob');
+        await expect(keymaster.importNotice(notice)).resolves.toBe(true);
+        expect((await keymaster.fetchIdInfo()).notices?.[notice].tags).toStrictEqual(ballotFirst
+            ? [NoticeTags.BALLOT, NoticeTags.POLL, NoticeTags.DMAIL]
+            : [NoticeTags.DMAIL, NoticeTags.POLL, NoticeTags.BALLOT]);
     });
 
     it('should leave a notice with no items unrecorded', async () => {

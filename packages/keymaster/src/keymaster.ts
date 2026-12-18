@@ -4147,7 +4147,7 @@ export default class Keymaster implements KeymasterInterface {
             return false; // Not for this user
         }
 
-        let tags: string[] = [];
+        const tags: NoticeTags[] = [];
 
         for (const noticeDID of asset.notice.dids) {
             const dmail = await this.getDmailMessageFor(noticeDID, recipient);
@@ -4159,7 +4159,7 @@ export default class Keymaster implements KeymasterInterface {
                     return false;
                 }
 
-                tags = [NoticeTags.DMAIL];
+                tags.push(NoticeTags.DMAIL);
                 continue;
             }
 
@@ -4175,7 +4175,7 @@ export default class Keymaster implements KeymasterInterface {
                     return false;
                 }
 
-                tags = [NoticeTags.BALLOT];
+                tags.push(NoticeTags.BALLOT);
                 continue;
             }
 
@@ -4188,7 +4188,7 @@ export default class Keymaster implements KeymasterInterface {
                         return false;
                     }
                 }
-                tags = [NoticeTags.POLL];
+                tags.push(NoticeTags.POLL);
 
                 continue;
             }
@@ -4196,7 +4196,7 @@ export default class Keymaster implements KeymasterInterface {
             const isCredential = await this.acceptCredentialFor(noticeDID, recipient);
 
             if (isCredential) {
-                tags = [NoticeTags.CREDENTIAL];
+                tags.push(NoticeTags.CREDENTIAL);
                 continue;
             }
 
