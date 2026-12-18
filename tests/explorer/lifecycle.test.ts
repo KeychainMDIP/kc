@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { jest } from '@jest/globals';
 import {
     clampEventPage, defaultEventDates, eventPageCount, eventTimeBounds,
 } from '../../services/explorer/src/events.js';
@@ -28,6 +29,15 @@ async function waitFor(check: () => boolean) {
 }
 
 describe('Explorer event filters', () => {
+    it('uses the current UTC date and leap day at midnight on March 1', () => {
+        jest.useFakeTimers({ now: new Date('2024-03-01T00:00:00Z') });
+        try {
+            expect(defaultEventDates()).toEqual({ dateFrom: '2024-02-29', dateTo: '2024-03-01' });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it.each([
         ['2026-12-15T00:15:00+09:00', '2026-12-13', '2026-12-14'],
         ['2026-12-31T21:30:00-08:00', '2026-12-31', '2027-01-01'],
