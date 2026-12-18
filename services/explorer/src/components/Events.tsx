@@ -95,6 +95,8 @@ function Events(
 
                 <Box display="flex" alignItems="center" flexDirection="row" sx={{ gap: 0.5 }}>
                     <TextField
+                        label="From (UTC)"
+                        slotProps={{ inputLabel: { shrink: true } }}
                         type="date"
                         size="small"
                         value={dateFrom}
@@ -104,6 +106,8 @@ function Events(
                     -
 
                     <TextField
+                        label="To (UTC)"
+                        slotProps={{ inputLabel: { shrink: true } }}
                         type="date"
                         size="small"
                         value={dateTo}
@@ -121,7 +125,7 @@ function Events(
                         Prev
                     </Button>
                     <Typography>
-                        Page {page + 1} / {totalPages === 0 ? 1 : totalPages}
+                        Page {page + 1} / {totalPages}
                     </Typography>
                     <Button
                         variant="outlined"

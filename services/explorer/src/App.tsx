@@ -14,6 +14,7 @@ import type { GatekeeperEvent } from "@mdip/gatekeeper/types";
 import { useSnackbar } from "./contexts/SnackbarProvider.js";
 import { useExplorerContext } from "./contexts/ExplorerProvider.js";
 import { startPolling } from "./lifecycle.js";
+import { clampEventPage, defaultEventDates, eventPageCount, eventTimeBounds } from "./events.js";
 
 function App() {
     const { setError } = useSnackbar();
@@ -29,14 +30,7 @@ function App() {
     const [page, setPage] = useState<number>(0);
     const [registry, setRegistry] = useState<string>("All");
 
-    const [dateFrom, setDateFrom] = useState<string>(() => {
-        const dayAgo = new Date();
-        dayAgo.setDate(dayAgo.getDate() - 1);
-        return dayAgo.toISOString().slice(0, 10);
-    });
-    const [dateTo, setDateTo] = useState<string>(() => {
-        return new Date().toISOString().slice(0, 10);
-    });
+    const [{ dateFrom, dateTo }, setDates] = useState(defaultEventDates);
 
     const navigate = useNavigate();
     const isEventsRoute = Boolean(useMatch("/events"));
@@ -53,23 +47,9 @@ function App() {
         return startPolling({
             intervalMs: config.eventsPollIntervalMs,
             async run(signal) {
-                let updatedAfter: string | undefined;
-                let updatedBefore: string | undefined;
-
-                if (dateFrom) {
-                    const fromDate = new Date(`${dateFrom}T00:00:00`);
-                    updatedAfter = fromDate.toISOString();
-                }
-
-                if (dateTo) {
-                    const toDate = new Date(`${dateTo}T23:59:59.999`);
-                    updatedBefore = toDate.toISOString();
-                }
-
                 const result = await searchClient.fetchSearchServerEvents({
                     registry: registry === "All" ? undefined : registry,
-                    updatedAfter,
-                    updatedBefore,
+                    ...eventTimeBounds(dateFrom, dateTo),
                     limit: eventCount,
                     offset: page * eventCount,
                 }, signal);
@@ -85,6 +65,11 @@ function App() {
             onResult(result) {
                 setEvents(result.pageEvents);
                 setTotal(result.total);
+                const validPage = clampEventPage(page, result.total, eventCount);
+                if (page !== validPage) {
+                    setPage(validPage);
+                    return false;
+                }
                 return true;
             },
             onError(error) {
@@ -105,7 +90,7 @@ function App() {
         setError,
     ]);
 
-    const totalPages = Math.ceil(total / eventCount);
+    const totalPages = eventPageCount(total, eventCount);
     const waiting = <Typography sx={{ mt: 3 }}>{readinessMessage}</Typography>;
 
     return (
@@ -147,8 +132,8 @@ function App() {
                                     setEventCount={setEventCount}
                                     setPage={setPage}
                                     setRegistry={setRegistry}
-                                    setDateFrom={setDateFrom}
-                                    setDateTo={setDateTo}
+                                    setDateFrom={value => setDates(dates => ({ ...dates, dateFrom: value }))}
+                                    setDateTo={value => setDates(dates => ({ ...dates, dateTo: value }))}
                                     onDidClick={handleViewDid}
                                 />
                             ) : (
