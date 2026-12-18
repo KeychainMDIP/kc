@@ -35,7 +35,12 @@ async function setup(maxOpBytes: number) {
     });
     const client = await KeymasterClient.create({ url });
     const broadcast = jest.fn(async (did: string) => 'tx-' + did);
-    const run = () => exportQueuedBatch(gatekeeper, client, registry, controller, broadcast);
+    const run = async () => {
+        const page = await gatekeeper.getQueue(registry);
+        const item = await exportQueuedBatch(page, client, registry, controller, broadcast);
+        if (item) await gatekeeper.clearQueue(registry, item.hashes);
+        return item;
+    };
     return { gatekeeper, keymaster, client, broadcast, run };
 }
 
@@ -54,7 +59,7 @@ describe('Satoshi batch export', () => {
         for (let i = 0; i < page.length; i++) {
             const item = await run();
             const did = broadcast.mock.calls[i][0];
-            expect(item).toEqual({ did, txid: 'tx-' + did });
+            expect(item).toEqual({ did, txid: 'tx-' + did, hashes: [page[i].signature!.hash] });
             expect(await keymaster.resolveAsset(did)).toEqual({ batch: [page[i]] });
             expect(await gatekeeper.getQueue(registry)).toEqual(page.slice(i + 1));
         }
@@ -90,26 +95,23 @@ describe('Satoshi batch export', () => {
 });
 
 describe('Satoshi export failure handling', () => {
-    const page: Operation[] = Array.from({ length: 5 }, (_, i) => ({ type: 'create', data: i }));
-    const gatekeeper = {
-        getQueue: async () => page,
-        clearQueue: jest.fn(async () => true),
-    };
+    const page: Operation[] = Array.from({ length: 5 }, (_, i) => ({
+        type: 'create', data: i, signature: { hash: `hash-${i}`, signed: '', value: '' },
+    }));
     const keymaster = { createAsset: jest.fn(async () => 'asset') };
     const broadcast = jest.fn<() => Promise<string | undefined>>().mockResolvedValue('tx');
-    const run = () => exportQueuedBatch(gatekeeper, keymaster, registry, controller, broadcast);
+    const run = () => exportQueuedBatch(page, keymaster, registry, controller, broadcast);
     const sizeError = { error: 'Error: Invalid operation: size' };
 
     beforeEach(() => { jest.clearAllMocks(); });
 
     it('halves repeatedly without reordering or retrying after success', async () => {
         keymaster.createAsset.mockRejectedValueOnce(sizeError).mockRejectedValueOnce(sizeError);
-        await expect(run()).resolves.toEqual({ did: 'asset', txid: 'tx' });
+        await expect(run()).resolves.toEqual({ did: 'asset', txid: 'tx', hashes: ['hash-0', 'hash-1'] });
         expect(keymaster.createAsset).toHaveBeenCalledTimes(3);
         expect(keymaster.createAsset).toHaveBeenNthCalledWith(2, { batch: page.slice(0, 3) }, expect.anything());
         expect(keymaster.createAsset).toHaveBeenNthCalledWith(3, { batch: page.slice(0, 2) }, expect.anything());
         expect(broadcast).toHaveBeenCalledTimes(1);
-        expect(gatekeeper.clearQueue).toHaveBeenCalledWith(registry, page.slice(0, 2));
     });
 
     it.each([new Error('timeout'), { error: 'Error: Invalid operation: signature' }])(
@@ -118,27 +120,17 @@ describe('Satoshi export failure handling', () => {
             await expect(run()).rejects.toBe(error);
             expect(keymaster.createAsset).toHaveBeenCalledTimes(1);
             expect(broadcast).not.toHaveBeenCalled();
-            expect(gatekeeper.clearQueue).not.toHaveBeenCalled();
         },
     );
 
-    it('keeps the queue when no transaction was broadcast', async () => {
+    it('returns no acknowledgement when no transaction was broadcast', async () => {
         broadcast.mockResolvedValueOnce(undefined);
         await expect(run()).resolves.toBeUndefined();
-        expect(gatekeeper.clearQueue).not.toHaveBeenCalled();
     });
 
     it('never treats a broadcast error as an asset rejection', async () => {
         broadcast.mockRejectedValueOnce(sizeError);
         await expect(run()).rejects.toBe(sizeError);
         expect(keymaster.createAsset).toHaveBeenCalledTimes(1);
-        expect(gatekeeper.clearQueue).not.toHaveBeenCalled();
-    });
-
-    it('does not split or rebroadcast on a failed clear', async () => {
-        gatekeeper.clearQueue.mockResolvedValueOnce(false);
-        await expect(run()).resolves.toBeUndefined();
-        expect(broadcast).toHaveBeenCalledTimes(1);
-        expect(gatekeeper.clearQueue).toHaveBeenCalledWith(registry, page);
     });
 });

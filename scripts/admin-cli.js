@@ -10,13 +10,42 @@ dotenv.config();
 const gatekeeperURL = process.env.KC_GATEKEEPER_URL || 'http://localhost:4224';
 const gatekeeper = new GatekeeperClient();
 const cipher = new CipherNode();
+const MAX_GATEKEEPER_RETRIES = 5;
+
+function gatekeeperErrorCode(error) {
+    return error && typeof error === 'object' ? error.error ?? error.code : undefined;
+}
+
+async function writerRequest(request) {
+    for (let attempt = 0; ; attempt += 1) {
+        try {
+            return await request();
+        }
+        catch (error) {
+            const code = gatekeeperErrorCode(error);
+            if ((typeof error !== 'string'
+                && code !== 'gatekeeper_read_only' && code !== 'database_unavailable')
+                || attempt + 1 >= MAX_GATEKEEPER_RETRIES) throw error;
+            await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+        }
+    }
+}
+
+function eventFingerprint(event) {
+    const envelope = { ...event };
+    delete envelope.did;
+    delete envelope.opid;
+    return cipher.hashJSON(envelope);
+}
 
 async function processEventPages(events = []) {
     const requestedHashes = new Set(events.map(event => event.operation?.signature?.hash)
         .filter(hash => typeof hash === 'string').map(hash => hash.toLowerCase()));
     const deferredHashes = new Set();
+    const acceptedHashes = new Set();
+    const rejectedEvents = new Set();
     while (true) {
-        const response = await gatekeeper.processEvents();
+        const response = await writerRequest(() => gatekeeper.processEvents());
         console.log(JSON.stringify(response, null, 4));
         if (response.busy) {
             throw new Error('Gatekeeper is already processing events');
@@ -29,19 +58,22 @@ async function processEventPages(events = []) {
             const normalized = hash.toLowerCase();
             if (requestedHashes.has(normalized)) deferredHashes.add(normalized);
         }
-        if (!response.hasMore) return deferredHashes;
+        for (const hash of response.acceptedHashes ?? []) acceptedHashes.add(hash.toLowerCase());
+        for (const event of response.rejectedEvents ?? []) rejectedEvents.add(eventFingerprint(event));
+        if (!response.hasMore) return { deferredHashes, acceptedHashes, rejectedEvents };
     }
 }
 
 async function importEventBatches(remaining) {
     if (!Array.isArray(remaining)) throw new Error('Batch file must contain an array of events');
+    let inconclusivePasses = 0;
     while (remaining.length > 0) {
         const retry = [];
         for (let offset = 0; offset < remaining.length; offset += 100) {
             let chunk = remaining.slice(offset, offset + 100);
             let stalled = false;
             while (chunk.length > 0) {
-                const response = await gatekeeper.importBatch(chunk);
+                const response = await writerRequest(() => gatekeeper.importBatch(chunk));
                 console.log(response);
                 const deferred = new Set((response.capacityDeferredIndices ?? [])
                     .filter(index => Number.isInteger(index) && index >= 0 && index < chunk.length));
@@ -49,13 +81,16 @@ async function importEventBatches(remaining) {
                     throw new Error('Gatekeeper did not identify capacity-deferred inputs');
                 }
                 const rejected = new Set(response.rejectedIndices ?? []);
-                const deferredHashes = await processEventPages(chunk);
+                const processed = await processEventPages(chunk);
                 const unadmitted = [];
                 for (const [index, event] of chunk.entries()) {
                     if (rejected.has(index)) continue;
                     const hash = event.operation?.signature?.hash;
                     if (deferred.has(index)) unadmitted.push(event);
-                    else if (typeof hash === 'string' && deferredHashes.has(hash.toLowerCase())) retry.push(event);
+                    else if (typeof hash === 'string' && processed.deferredHashes.has(hash.toLowerCase())) retry.push(event);
+                    else if (typeof hash === 'string' && processed.acceptedHashes.has(hash.toLowerCase())) continue;
+                    else if (processed.rejectedEvents.has(eventFingerprint(event))) continue;
+                    else retry.push(event);
                 }
                 if (stalled && unadmitted.length === chunk.length) {
                     throw new Error('Gatekeeper import capacity remains full. Retry the file when capacity is available.');
@@ -65,7 +100,14 @@ async function importEventBatches(remaining) {
             }
         }
         if (retry.length === remaining.length) {
-            throw new Error(`No progress on ${retry.length} capacity-deferred events. Retry the file when dependencies or queue capacity are available.`);
+            inconclusivePasses += 1;
+            if (inconclusivePasses >= MAX_GATEKEEPER_RETRIES) {
+                throw new Error(`No conclusive result for ${retry.length} events after writer handoff retries. Retry the file.`);
+            }
+            await new Promise(resolve => setTimeout(resolve, 100 * inconclusivePasses));
+        }
+        else {
+            inconclusivePasses = 0;
         }
         remaining = retry;
     }
@@ -326,19 +368,6 @@ program
         try {
             const batch = await gatekeeper.getQueue(registry);
             console.log(JSON.stringify(batch, null, 4));
-        }
-        catch (error) {
-            console.error(error);
-        }
-    });
-
-program
-    .command('reset-db')
-    .description('Reset the database to empty')
-    .action(async () => {
-        try {
-            const response = await gatekeeper.resetDb();
-            console.log(response);
         }
         catch (error) {
             console.error(error);

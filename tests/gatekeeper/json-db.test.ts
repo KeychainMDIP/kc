@@ -165,4 +165,17 @@ describe.each(adapters)('%s database', (_name, Adapter) => {
         expect(JSON.parse(fs.readFileSync(dbName, 'utf8'))).toStrictEqual({ dids: {} });
         await expect(db.getQueue('test')).resolves.toStrictEqual([]);
     });
+
+    it('applies an explicit reset during startup and remains usable', async () => {
+        await db.start();
+        await db.queueOperation('test', firstOperation);
+        await db.stop();
+
+        db = new Adapter('test', dataFolder);
+        await db.start(true);
+
+        await expect(db.getQueue('test')).resolves.toEqual([]);
+        await expect(db.getLifecycleMetadata()).resolves.toMatchObject({ complete: true });
+        await expect(db.queueOperation('test', secondOperation)).resolves.toBe(1);
+    });
 });

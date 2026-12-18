@@ -31,6 +31,10 @@ export interface MediatorDb {
         txids?: string[];
         blockCount: number;
     }
+    pendingQueueClear?: {
+        epoch: string;
+        hashes: string[];
+    };
 }
 
 export interface MediatorDbInterface {

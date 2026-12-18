@@ -62,6 +62,10 @@ async function settle(turns = 5): Promise<void> {
     }
 }
 
+async function resetNodeGatekeeper(node: MediatorNode): Promise<void> {
+    await node.restartGatekeeper();
+}
+
 async function eventually(assertion: () => boolean | Promise<boolean>, turns = 100): Promise<void> {
     for (let turn = 0; turn < turns; turn += 1) {
         if (await assertion()) {
@@ -1559,7 +1563,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         expect(initialNegOpenCount).toBeGreaterThan(0);
         expect(await running.store.has(oldOperation.signature!.hash)).toBe(true);
 
-        await running.node.gatekeeper.resetDb();
+        await resetNodeGatekeeper(running.node);
         await running.node.gatekeeper.createDID(newOperation);
         await running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
         await eventually(async () => await running.store.has(newOperation.signature!.hash));
@@ -1657,7 +1661,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
         if (!processEventsImplementation) {
             throw new Error('Gatekeeper processEvents implementation is unavailable');
         }
-        const gatekeeperProcessEvents = jest.spyOn(running.node.gatekeeper, 'processEvents');
+        processEvents.mockClear();
         let markStaleProcessStarted!: () => void;
         const staleProcessStarted = new Promise<void>(resolve => {
             markStaleProcessStarted = resolve;
@@ -1685,7 +1689,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
 
         try {
             await staleProcessStarted;
-            await running.node.gatekeeper.resetDb();
+            await resetNodeGatekeeper(running.node);
             timerAdvance = running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
 
             const orderedPeer = await attachConnection(running, 0x33);
@@ -1724,8 +1728,8 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
             await eventually(async () => await running.store.has(operationId));
 
             expect(await running.node.gatekeeper.getDIDs()).toHaveLength(1);
-            expect(gatekeeperProcessEvents).toHaveBeenCalledTimes(2);
-            const [staleEpoch, currentEpoch] = gatekeeperProcessEvents.mock.calls.map(([epoch]) => epoch);
+            expect(processEvents).toHaveBeenCalledTimes(2);
+            const [staleEpoch, currentEpoch] = processEvents.mock.calls.map(([epoch]) => epoch);
             expect(staleEpoch).toEqual(expect.any(String));
             expect(currentEpoch).toEqual(expect.any(String));
             expect(currentEpoch).not.toBe(staleEpoch);
@@ -1767,7 +1771,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
 
         try {
             await countStarted;
-            await running.node.gatekeeper.resetDb();
+            await resetNodeGatekeeper(running.node);
             await running.node.gatekeeper.createDID(newOperation);
             timerAdvance = running.node.run(() => jest.advanceTimersByTimeAsync(2_000));
             await eventually(() => resetSpy.mock.calls.length === 1);
@@ -1803,7 +1807,7 @@ describe('hyperswarm mediator startup and lifecycle characterization', () => {
             entry => entry.direction === 'a-to-b' && entry.messageType === 'neg_open',
         ).length;
         const countOrdered = jest.spyOn(running.store, 'countOrdered');
-        await running.node.gatekeeper.resetDb();
+        await resetNodeGatekeeper(running.node);
         const exportIndex = running.node.gatekeeperClient.exportIndex;
         const exportIndexImplementation = exportIndex.getMockImplementation();
         if (!exportIndexImplementation) {

@@ -77,7 +77,7 @@ export interface MediatorNodeListeners {
 export interface MediatorNodeContext {
     readonly name: string;
     readonly publicKey: Buffer;
-    readonly gatekeeper: Gatekeeper;
+    gatekeeper: Gatekeeper;
     readonly gatekeeperDb: DbJsonMemory;
     gatekeeperClient: GatekeeperClientDelegates | null;
     keymasterClient: KeymasterClientDelegates | null;
@@ -379,6 +379,7 @@ export interface MediatorNode {
     readonly kuboClient: KuboClientDelegates;
     readonly swarms: TrackedHyperswarm[];
     run<Result>(callback: () => Result): Result;
+    restartGatekeeper(): Promise<void>;
     dispose(): Promise<void>;
 }
 
@@ -439,7 +440,9 @@ export async function createMediatorNode(options: CreateMediatorNodeOptions): Pr
                 }
                 return context.mediator;
             },
-            gatekeeper: context.gatekeeper,
+            get gatekeeper() {
+                return context.gatekeeper;
+            },
             gatekeeperDb: context.gatekeeperDb,
             gatekeeperClient: requireDelegates(context.gatekeeperClient, 'GatekeeperClient'),
             keymasterClient: requireDelegates(context.keymasterClient, 'KeymasterClient'),
@@ -450,6 +453,16 @@ export async function createMediatorNode(options: CreateMediatorNodeOptions): Pr
                     throw new Error('mediator node has been disposed');
                 }
                 return runWithMediatorNodeContext(context, callback);
+            },
+            async restartGatekeeper(): Promise<void> {
+                await context.gatekeeperDb.resetDb();
+                await context.gatekeeperDb.initializeLifecycleIndex();
+                context.gatekeeper = new Gatekeeper({
+                    db: context.gatekeeperDb,
+                    didPrefix: 'did:test',
+                    ipfsEnabled: false,
+                    registries: ['hyperswarm'],
+                });
             },
             async dispose(): Promise<void> {
                 if (disposed) {

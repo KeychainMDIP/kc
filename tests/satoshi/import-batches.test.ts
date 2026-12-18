@@ -25,7 +25,10 @@ function loadImportFunctions(
 ): () => Promise<boolean> {
     const sourceText = readFileSync(sourcePath, 'utf8');
     const source = ts.createSourceFile(sourcePath.pathname, sourceText, ts.ScriptTarget.ES2022, true);
-    const names = new Set(['importBatch', 'importBatches', 'sameItem', 'keyFromItem']);
+    const names = new Set([
+        'gatekeeperErrorCode', 'isRetryableGatekeeperError',
+        'importBatch', 'importBatches', 'sameItem', 'keyFromItem',
+    ]);
     const declarations = source.statements
         .filter(ts.isFunctionDeclaration)
         .filter(declaration => declaration.name && names.has(declaration.name.text));
@@ -92,6 +95,58 @@ describe.each(implementations)('%s discovered batch import', (directory, filenam
         await expect(run()).resolves.toBe(true);
         expect(attempts).toBe(2);
         expect(state.discovered[0].processed).toMatchObject({ added: 1, hasMore: false });
+    });
+
+    it.each([
+        ['gatekeeper_read_only refusal', { error: 'gatekeeper_read_only' }, true],
+        ['database_unavailable refusal', { error: 'database_unavailable' }, true],
+        ['lost response', 'socket hang up', true],
+        ['terminal text response', 'invalid event batch', false],
+    ])('classifies a %s correctly', async (_description, failure, retryable) => {
+        const operation = { type: 'create' } as Operation;
+        const events: GatekeeperEvent[] = [{
+            registry, time: '2026-01-01T00:00:00.000Z', ordinal: [1, 0, 0],
+            blockchain: { height: 1, index: 0, txid: 'transaction', opidx: 0 }, operation,
+        }];
+        type Item = DiscoveredItem | DiscoveredInscribedItem;
+        const state: { discovered: Item[] } = {
+            discovered: [directory === 'satoshi'
+                ? { height: 1, index: 0, time: events[0].time, txid: 'transaction', did: 'batch' }
+                : { events }],
+        };
+        let attempts = 0;
+        const run = loadImportFunctions(
+            new URL(`../../services/mediators/${directory}/src/${filename}`, import.meta.url),
+            {
+                REGISTRY: registry,
+                gatekeeper: {},
+                keymaster: {},
+                resolveAnchoredBatchAsset: async () => [operation],
+                importEventBatch: async () => {
+                    attempts += 1;
+                    if (attempts === 1) throw failure;
+                    return {
+                        imported: { queued: 1, processed: 0, rejected: 0, total: 1, rejectedIndices: [] },
+                        processed: { added: 1, hasMore: false }, complete: true, capacityDeferred: false,
+                    };
+                },
+                loadDb: async () => structuredClone(state),
+                jsonPersister: {
+                    updateDb: async (mutate: (current: typeof state) => void) => mutate(state),
+                },
+            },
+        );
+
+        await run();
+        expect(state.discovered[0].processed).toBeUndefined();
+        if (retryable) {
+            expect(state.discovered[0].error).toBeUndefined();
+            await run();
+            expect(state.discovered[0].processed).toMatchObject({ added: 1, hasMore: false });
+        }
+        else {
+            expect(state.discovered[0].error).toContain('invalid event batch');
+        }
     });
 
     it('reaches a later controller batch when an earlier immutable batch exceeds pending capacity', async () => {

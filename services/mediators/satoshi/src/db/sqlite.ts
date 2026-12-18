@@ -43,8 +43,8 @@ export default class JsonSQLite extends AbstractDB {
         if (!this.db) {
             throw new Error('SQLite database is not connected. Call connect() first.');
         }
-        await this.db.run('DELETE FROM json');
-        await this.db.run('INSERT INTO json (data) VALUES (?)', JSON.stringify(data));
+        await this.db.run(`INSERT INTO json (id, data) VALUES (1, ?)
+            ON CONFLICT(id) DO UPDATE SET data = excluded.data`, JSON.stringify(data));
         return true;
     }
 

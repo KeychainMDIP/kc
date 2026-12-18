@@ -9,9 +9,9 @@ export default class DbJsonCache extends AbstractJson {
         super(name, folder);
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false): Promise<void> {
         this.loadDb();
-        await super.start();
+        await super.start(resetDb);
     }
 
     protected loadDb(): JsonDbFile {

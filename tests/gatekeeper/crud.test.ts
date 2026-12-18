@@ -16,8 +16,8 @@ const mockConsole = {
 const cipher = new CipherNode();
 const db = new DbJsonMemory('test');
 const ipfs = new HeliaClient();
-const gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
-const helper = new TestHelper(gatekeeper, cipher);
+let gatekeeper: Gatekeeper;
+let helper: TestHelper;
 
 beforeAll(async () => {
     await ipfs.start();
@@ -28,7 +28,10 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-    await gatekeeper.resetDb();  // Reset database for each test to ensure isolation
+    await db.resetDb();
+    await db.initializeLifecycleIndex();
+    gatekeeper = new Gatekeeper({ db, ipfs, console: mockConsole, registries: ['local', 'hyperswarm', 'TFTC'] });
+    helper = new TestHelper(gatekeeper, cipher);
 });
 
 describe('createDID', () => {

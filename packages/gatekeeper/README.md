@@ -47,9 +47,29 @@ console.log(JSON.stringify(docs, null, 4));
 Gatekeeper maintains a derived index of expiration times and current controller
 relationships alongside accepted histories. Adapter startup backfills existing
 databases before they are ready. No database reset is needed. Stop older
-Gatekeeper writers before upgrading and run one Gatekeeper writer per database
-namespace. Backups must include a consistent snapshot of histories and derived
-metadata. An incomplete or mismatched index cannot authorize deletion.
+uncoordinated Gatekeeper versions before the first PostgreSQL rolling upgrade.
+Compatible PostgreSQL instances then coordinate one writer per namespace while
+older instances continue serving consistent reads. Redis, MongoDB, SQLite and
+JSON remain single-instance adapters. Backups must include a consistent snapshot
+of histories and derived metadata. An incomplete or mismatched index cannot
+authorize deletion.
+
+To start a PostgreSQL adapter that never claims ownership, pass `true` as its
+second constructor argument after a compatible writer has initialized the
+namespace:
+
+```js
+import DbPostgres from '@mdip/gatekeeper/db/postgres';
+
+const readerDb = new DbPostgres('mdip', true);
+await readerDb.start();
+```
+
+The adapter validates existing coordination and lifecycle metadata, reports the
+`reader` role and rejects `withWrite()` and startup reset. It remains a reader
+when the writer exits. Server and package callers must continue admitting
+shared-state mutations through `withWrite()`; restart without the argument to
+permit writer takeover.
 
 `collectExpiredDIDs()` performs bounded expiration cleanup on the concrete
 Gatekeeper library. Its result contains `examined`, `expired`, `deferred`,
@@ -74,6 +94,10 @@ Quiesce ingestion and other table users during planned resets to allow the bulk
 path. This reduces reset WAL, while resynchronization still generates WAL and
 requires sufficient archive capacity.
 
+Database reset is an adapter/startup operation, not a public Gatekeeper method.
+The REST service documents the destructive startup controls and downstream
+recovery steps.
+
 `verifyDb()` is a separate, expensive cryptographic audit. It does not trust a
 previous successful audit as proof that stored data is still intact. It may
 repair histories with conclusively invalid signatures and perform expiration
@@ -94,7 +118,7 @@ Imports reuse the target history already read and cache the CIDs of stored
 operations by their exact contents. Each Gatekeeper instance retains at most
 10,000 cache entries and 64 MiB of accounted string data. Cache structures and
 temporary allocations require additional memory. Least recently used entries
-are evicted, and a successful database reset clears the cache.
+are evicted. A newly started instance begins with an empty cache.
 
 Incoming operation CIDs and signatures are still verified. Explicit database
 audits recompute historical CIDs independently of the import cache.
@@ -117,6 +141,13 @@ Unrelated arrivals do not repeatedly revalidate known, unchanged dependencies.
 `rejectedEvents` identifies the exact rejected envelopes, including their registry
 and ordering metadata. A rejection of the same signed operation in another
 envelope does not prove a submitted native confirmation was rejected.
+
+Admission is not durable acceptance. During a PostgreSQL writer handoff, work
+admitted to the old instance can disappear with that instance's process-local
+queue even when the request returned successfully. Import callers must retain
+submitted envelopes until matching accepted hashes or exact rejected envelopes
+provide a terminal result, and replay inconclusive inputs to the routed writer.
+Reader refusal and temporary database contention are retryable.
 
 ### Client
 

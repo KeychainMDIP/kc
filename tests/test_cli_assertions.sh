@@ -37,7 +37,7 @@ case "$1" in
             empty) ;;
             timeout) sleep 3 ;;
             nonzero) echo 'ID qa removed'; exit 1 ;;
-            *) echo 'ID qa removed' ;;
+            *) printf '\033[33mID qa removed\033[39m\n' ;;
         esac ;;
     list-ids) echo "$(<alias)  <<< current" ;;
     add-name|remove-name) echo OK ;;
@@ -46,16 +46,21 @@ case "$1" in
     *) exit 1 ;;
 esac
 STUB
-cat > admin <<'STUB'
+cat > curl <<'STUB'
 #!/usr/bin/env bash
-echo "$*" >> cleanup
-printf '\033[33mtrue\033[39m\n'
+[[ $* == "-fsS http://localhost:${KC_GATEKEEPER_PORT:-4224}/api/v1/ready?role=writer" ]] || exit 1
+echo ready >> cleanup
+echo true
 STUB
 cat > docker <<'STUB'
 #!/usr/bin/env bash
+if [[ $2 == up ]]; then
+    [[ $KC_GATEKEEPER_RESET_DB == true ]] || exit 1
+    if [[ $scenario == reset-failed ]]; then exit 1; fi
+fi
 echo "$*" >> cleanup
 STUB
-chmod +x kc admin docker
+chmod +x kc curl docker
 
 check_case() {
     local script=test_cli_$1.expect mode=$3 failures=$4 status=0
@@ -79,16 +84,17 @@ PYTHON
         cat output
         exit 1
     fi
+    local reset='compose up -d --no-deps --force-recreate gatekeeper'
     if [[ $failures == 1 ]]; then
         [[ ! -e cleanup ]]
     elif [[ $mode == --ci-redis ]]; then
-        diff -u cleanup <(printf '%s\n' reset-db 'compose exec -T redis redis-cli flushall')
+        diff -u cleanup <(printf '%s\n' "$reset" ready 'compose exec -T redis redis-cli del wallet')
     else
-        diff -u cleanup <(printf '%s\n' reset-db 'compose exec -T keymaster rm -f /app/keymaster/data/wallet.json')
+        diff -u cleanup <(printf '%s\n' "$reset" ready 'compose exec -T keymaster rm -f /app/keymaster/data/wallet.json')
     fi
 }
 
-for scenario in wrong empty empty-setup nonzero timeout; do
+for scenario in wrong empty empty-setup nonzero timeout reset-failed; do
     check_case remove_id "$scenario" --ci-redis 1
 done
 check_case remove_id success --ci-redis 0

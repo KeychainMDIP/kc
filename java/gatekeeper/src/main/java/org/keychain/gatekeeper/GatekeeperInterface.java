@@ -17,7 +17,6 @@ import org.keychain.gatekeeper.model.VerifyDbResult;
 
 public interface GatekeeperInterface {
     List<String> listRegistries();
-    boolean resetDb();
     VerifyDbResult verifyDb(VerifyDbOptions options);
     String createDID(Operation operation);
     MdipDocument resolveDID(String did, ResolveDIDOptions options);

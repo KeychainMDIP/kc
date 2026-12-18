@@ -175,6 +175,16 @@ describe('gatekeeper server helpers', () => {
         await expect(helpers.isGatekeeperReady(true, db)).resolves.toBe(false);
     });
 
+    it('accepts only an exact scalar readiness role', () => {
+        expect(helpers.parseReadinessRole(undefined)).toBeUndefined();
+        expect(helpers.parseReadinessRole('writer')).toBe('writer');
+        expect(helpers.parseReadinessRole('reader')).toBe('reader');
+        expect(helpers.parseReadinessRole('')).toBeNull();
+        expect(helpers.parseReadinessRole('Writer')).toBeNull();
+        expect(helpers.parseReadinessRole('Reader')).toBeNull();
+        expect(helpers.parseReadinessRole(['writer', 'writer'])).toBeNull();
+    });
+
     it('keeps database shutdown blocked for work added during draining', async () => {
         let closeServer = () => {};
         let finishFirst = () => {};

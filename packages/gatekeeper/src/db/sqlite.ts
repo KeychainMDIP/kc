@@ -96,7 +96,7 @@ export default class DbSqlite implements GatekeeperDb {
         return suffix;
     }
 
-    async start(): Promise<void> {
+    async start(resetDb = false): Promise<void> {
         this.db = await sqlite.open({
             filename: this.dbName,
             driver: sqlite3.Database
@@ -141,7 +141,6 @@ export default class DbSqlite implements GatekeeperDb {
         `);
 
             await this.migrateSchema();
-            await this.ensureIndexEpoch();
             const exists = await this.db.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lifecycle'");
             if (!exists) await this.db.run("DELETE FROM metadata WHERE key = 'lifecycle'");
             await this.db.exec(`CREATE TABLE IF NOT EXISTS lifecycle (
@@ -150,6 +149,8 @@ export default class DbSqlite implements GatekeeperDb {
                 CREATE INDEX IF NOT EXISTS lifecycle_due ON lifecycle(kind, expires_at, id) WHERE expires_at IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS lifecycle_controller ON lifecycle(kind, controller, id) WHERE controller IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS lifecycle_unresolved ON lifecycle(kind, id) WHERE unresolved = 1;`);
+            if (resetDb) await this.resetDb();
+            await this.ensureIndexEpoch();
             await this.initializeLifecycleIndex();
         } catch (error) {
             try { await this.stop(); } catch { /* Preserve the startup failure. */ }

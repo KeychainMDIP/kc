@@ -1,19 +1,17 @@
 import { childLogger } from '@mdip/common/logger';
-import type GatekeeperClient from '@mdip/gatekeeper/client';
+import type { Operation } from '@mdip/gatekeeper/types';
 import type KeymasterClient from '@mdip/keymaster/client';
 import type { RegisteredItem } from './types.js';
 
 const log = childLogger({ service: 'satoshi-mediator' });
 
 export async function exportQueuedBatch(
-    gatekeeper: Pick<GatekeeperClient, 'getQueue' | 'clearQueue'>,
+    batch: Operation[],
     keymaster: Pick<KeymasterClient, 'createAsset'>,
     registry: string,
     controller: string | undefined,
     broadcast: (did: string) => Promise<string | undefined>,
-): Promise<RegisteredItem | undefined> {
-    let batch = await gatekeeper.getQueue(registry);
-
+): Promise<(RegisteredItem & { hashes: string[] }) | undefined> {
     while (batch.length > 0) {
         let did: string;
         try {
@@ -32,11 +30,11 @@ export async function exportQueuedBatch(
 
         log.debug({ registry, did, count: batch.length }, 'export batch');
         const txid = await broadcast(did);
-        if (txid && await gatekeeper.clearQueue(registry, batch)) {
-            return { did, txid };
+        if (txid) {
+            // Only the published prefix can be acknowledged after the transaction is saved.
+            const hashes = batch.flatMap(operation => operation.signature?.hash ?? []);
+            return { did, txid, hashes };
         }
         return;
     }
-
-    log.debug(`empty ${registry} queue`);
 }

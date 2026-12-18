@@ -11,7 +11,7 @@ proc cli_output {command args} {
     if {[lrange [wait] 2 end] ne {0 0}} {
         error "$command $args failed"
     }
-    # Node can colorize values such as the boolean from admin reset-db on a TTY.
+    # Node can colorize values on a TTY.
     return [regsub -all {\x1b\[[0-9;]*m} $output ""]
 }
 
@@ -81,8 +81,11 @@ proc assert_credential {output revealed} {
 
 proc finish_cli_test {{credentials false}} {
     global argv
-    if {[cli_output admin reset-db] ne "true"} {
-        error "Database reset finished without confirmation"
+    cli_output -c {
+        KC_GATEKEEPER_RESET_DB=true docker compose up -d --no-deps --force-recreate gatekeeper || exit 1
+        until [ "$(curl -fsS "http://localhost:${KC_GATEKEEPER_PORT:-4224}/api/v1/ready?role=writer")" = true ]; do
+            sleep 1
+        done
     }
 
     switch -- [lindex $argv 0] {
@@ -90,7 +93,7 @@ proc finish_cli_test {{credentials false}} {
             exec docker compose exec -T keymaster rm -f /app/keymaster/data/wallet.json 2>@stderr
         }
         --ci-redis {
-            exec docker compose exec -T redis redis-cli flushall 2>@stderr
+            exec docker compose exec -T redis redis-cli del wallet 2>@stderr
         }
         default { return }
     }

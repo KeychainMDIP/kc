@@ -43,7 +43,48 @@ let resolveChainRetry: (() => void) | null = null;
 let importTask: Promise<void> | null = null;
 let exportTask: Promise<void> | null = null;
 let cleanupPromise: Promise<void> | null = null;
+let pendingExportSave: (() => Promise<void>) | null = null;
 const dependencyRequests = new AbortController();
+
+function gatekeeperErrorCode(error: unknown): string | undefined {
+    if (!error || typeof error !== 'object') return undefined;
+    const value = error as { error?: unknown; code?: unknown };
+    return typeof value.error === 'string' ? value.error
+        : typeof value.code === 'string' ? value.code : undefined;
+}
+
+function isRetryableGatekeeperError(error: unknown): boolean {
+    const code = gatekeeperErrorCode(error);
+    return code === 'gatekeeper_read_only' || code === 'database_unavailable'
+        || typeof error === 'string' && /socket hang up|ECONNREFUSED|ECONNRESET|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ESOCKETTIMEDOUT|ETIMEDOUT|ERR_NETWORK|network error|timeout.*exceeded/i.test(error);
+}
+
+async function currentIndexEpoch(): Promise<string> {
+    return (await gatekeeper.exportIndex({
+        mode: 'changes', limit: 1, includeOperations: false, includeDIDHistories: false,
+    })).indexEpoch;
+}
+
+async function finishPendingQueueClear(): Promise<void> {
+    const marker = (await jsonPersister.loadDb())?.pendingQueueClear;
+    if (!marker) return;
+    try {
+        if (!await gatekeeper.clearQueue(REGISTRY, marker.hashes, marker.epoch)) {
+            throw new Error(`Failed to acknowledge ${REGISTRY} publication queue`);
+        }
+    }
+    catch (error) {
+        if (gatekeeperErrorCode(error) !== 'gatekeeper_index_epoch_changed') throw error;
+        log.warn('Discarding stale publication acknowledgement after Gatekeeper epoch change');
+    }
+    await jsonPersister.updateDb(db => { db.pendingQueueClear = undefined; });
+}
+
+async function retryPendingExportSave(): Promise<void> {
+    if (!pendingExportSave) return;
+    await pendingExportSave();
+    pendingExportSave = null;
+}
 
 async function createPersister(): Promise<MediatorDbInterface> {
     let persister: MediatorDbInterface | undefined;
@@ -199,6 +240,7 @@ async function fetchBlock(height: number, blockCount: number): Promise<void> {
         const blockHash = await btcClient.getBlockHash(height);
         const block = await btcClient.getBlock(blockHash, BlockVerbosity.JSON_TX_DATA) as BlockVerbose;
         const timestamp = new Date(block.time * 1000).toISOString();
+        const discovered: DiscoveredItem[] = [];
 
         for (let i = 0; i < block.tx.length; i++) {
             const tx = block.tx[i];
@@ -219,16 +261,16 @@ async function fetchBlock(height: number, blockCount: number): Promise<void> {
             try {
                 const textString = Buffer.from(parts[1], 'hex').toString('utf8');
                 if (isValidDID(textString)) {
-                    await jsonPersister.updateDb((db) => {
-                        db.discovered.push({ height, index: i, time: timestamp, txid, did: textString });
-                    });
+                    discovered.push({ height, index: i, time: timestamp, txid, did: textString });
                 }
             } catch (error: any) {
-                log.error({ error }, 'Error decoding OP_RETURN or updating DB');
+                log.error({ error }, 'Error decoding OP_RETURN');
             }
         }
 
+        await addBlock(height, blockHash, block.time);
         await jsonPersister.updateDb((db) => {
+            db.discovered.push(...discovered);
             db.height = height;
             db.hash = blockHash;
             db.time = timestamp;
@@ -237,10 +279,9 @@ async function fetchBlock(height: number, blockCount: number): Promise<void> {
             db.blockCount = blockCount;
             db.blocksPending = blockCount - height;
         });
-        await addBlock(height, blockHash, block.time);
-
     } catch (error) {
         log.error({ error }, 'Error fetching block');
+        throw error;
     }
 }
 
@@ -308,6 +349,9 @@ async function importBatch(item: DiscoveredItem): Promise<{
         }
     } catch (error) {
         if (shuttingDown) return;
+        if (isRetryableGatekeeperError(error)) {
+            return { update, capacityDeferred: true };
+        }
         update.error = JSON.stringify(error);
     }
 
@@ -507,6 +551,15 @@ async function checkExportInterval(): Promise<boolean> {
 
 async function anchorBatch(): Promise<void> {
 
+    try {
+        await retryPendingExportSave();
+        await finishPendingQueueClear();
+    }
+    catch (error) {
+        log.error({ error }, 'Unable to finish publication acknowledgement');
+        return;
+    }
+
     if (await checkExportInterval()) {
         return;
     }
@@ -529,18 +582,32 @@ async function anchorBatch(): Promise<void> {
         return;
     }
 
-    const item = await exportQueuedBatch(gatekeeper, keymaster, REGISTRY, config.nodeID, createOpReturnTxn);
+    const epoch = await currentIndexEpoch();
+    const batch = await gatekeeper.getQueue(REGISTRY);
+    if (batch.length === 0) {
+        log.debug(`empty ${REGISTRY} queue`);
+        return;
+    }
+
+    if (!await gatekeeper.clearQueue(REGISTRY, [], epoch)) {
+        throw new Error(`Failed to validate ${REGISTRY} publication queue`);
+    }
+    const blockCount = await btcClient.getBlockCount();
+    const item = await exportQueuedBatch(batch, keymaster, REGISTRY, config.nodeID, createOpReturnTxn);
     if (!item) {
         return;
     }
 
-    const blockCount = await btcClient.getBlockCount();
-    await jsonPersister.updateDb(db => {
+    const { did, txid, hashes } = item;
+    pendingExportSave = () => jsonPersister.updateDb(db => {
         db.registered ??= [];
-        db.registered.push(item);
-        db.pending = { txids: [item.txid], blockCount };
+        if (!db.registered.some(entry => entry.txid === txid)) db.registered.push({ did, txid });
+        db.pending = { txids: [txid], blockCount };
+        db.pendingQueueClear = { epoch, hashes };
         db.lastExport = new Date().toISOString();
     });
+    await retryPendingExportSave();
+    await finishPendingQueueClear();
 }
 
 async function importLoop(): Promise<void> {
@@ -699,7 +766,9 @@ async function waitForChain(): Promise<void> {
 }
 
 async function addBlock(height: number, hash: string, time: number): Promise<void> {
-    await gatekeeper.addBlock(REGISTRY, { hash, height, time });
+    if (!await gatekeeper.addBlock(REGISTRY, { hash, height, time })) {
+        throw new Error(`Failed to store ${REGISTRY} block ${height} (${hash})`);
+    }
 }
 
 async function syncBlocks(): Promise<void> {

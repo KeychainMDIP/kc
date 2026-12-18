@@ -140,8 +140,6 @@ async function createOperationFixtures(): Promise<{
     });
     setSignedTime(independentCreate, baseTime + 120_000);
     await gatekeeper.createDID(independentCreate);
-    await gatekeeper.resetDb();
-
     return { controllerCreate, controllerUpdate, independentCreate };
 }
 
@@ -175,8 +173,6 @@ async function createForkFixtures(): Promise<{
     const branchB = await helper.createUpdateOp(keys, did, branchBDocument);
     setSignedTime(branchA, baseTime + 60_000);
     setSignedTime(branchB, baseTime + 120_000);
-    await gatekeeper.resetDb();
-
     return { controllerCreate, branchA, branchB };
 }
 
@@ -188,14 +184,15 @@ async function createModernForkDescendantFixtures(): Promise<{
     branchB: Operation;
     branchBChild: Operation;
 }> {
-    const gatekeeper = new Gatekeeper({
-        db: new DbJsonMemory('hyperswarm-mediator-modern-fork-descendant-fixtures'),
+    const db = new DbJsonMemory('hyperswarm-mediator-modern-fork-descendant-fixtures');
+    let gatekeeper = new Gatekeeper({
+        db,
         didPrefix: 'did:test',
         ipfsEnabled: false,
         registries: ['hyperswarm'],
     });
     const cipher = new CipherNode();
-    const helper = new TestHelper(gatekeeper, cipher);
+    let helper = new TestHelper(gatekeeper, cipher);
     const keys = cipher.generateRandomJwk();
     const baseTime = Date.now() - (10 * 60 * 1_000);
     const controllerCreate = await helper.createAgentOp(keys, {
@@ -221,7 +218,15 @@ async function createModernForkDescendantFixtures(): Promise<{
     const branchAGrandchild = await helper.createUpdateOp(keys, did, branchAGrandchildDocument);
     setSignedTime(branchAGrandchild, baseTime + 180_000);
 
-    await gatekeeper.resetDb();
+    await db.resetDb();
+    await db.initializeLifecycleIndex();
+    gatekeeper = new Gatekeeper({
+        db,
+        didPrefix: 'did:test',
+        ipfsEnabled: false,
+        registries: ['hyperswarm'],
+    });
+    helper = new TestHelper(gatekeeper, cipher);
     await gatekeeper.createDID(controllerCreate);
     const branchBDocument = await gatekeeper.resolveDID(did);
     branchBDocument.didDocumentData = { branch: 'b', version: 1 };
@@ -232,8 +237,6 @@ async function createModernForkDescendantFixtures(): Promise<{
     branchBChildDocument.didDocumentData = { branch: 'b', version: 2 };
     const branchBChild = await helper.createUpdateOp(keys, did, branchBChildDocument);
     setSignedTime(branchBChild, baseTime + 300_000);
-    await gatekeeper.resetDb();
-
     return {
         controllerCreate,
         branchA,
@@ -274,8 +277,6 @@ async function createDeferredLegacyForkFixtures(): Promise<{
     });
     setSignedTime(deactivation, baseTime + 60_000);
     setSignedTime(legacyUpdate, baseTime + 120_000);
-    await gatekeeper.resetDb();
-
     return { controllerCreate, deactivation, legacyUpdate };
 }
 
@@ -547,7 +548,6 @@ async function createIndependentOperations(timestamps: number[]): Promise<Operat
         setSignedTime(operation, timestamp);
         operations.push(operation);
     }
-    await gatekeeper.resetDb();
     return operations;
 }
 

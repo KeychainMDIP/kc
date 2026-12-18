@@ -105,7 +105,7 @@ async function createFixture(kind: Kind): Promise<Fixture> {
         async close() {
             try {
                 if (kind === 'mongo') await handle.db.dropDatabase();
-                else await db.resetDb();
+                else if (kind !== 'postgres') await db.resetDb();
             } finally {
                 await db.stop();
                 if (admin) {
@@ -228,6 +228,7 @@ describePostgres('PostgreSQL bulk reset', () => {
         expect(await fixture.db.getBlock('local', 'block-1')).toBeNull();
         expect(await pool.query('SELECT namespace, key, value FROM gatekeeper_metadata ORDER BY namespace, key'))
             .toMatchObject({ rows: [
+                { namespace, key: 'coordination', value: expect.any(String) },
                 { namespace, key: 'custom', value: 'keep' },
                 { namespace, key: 'indexEpoch', value: expect.any(String) },
                 { namespace: 'other', key: 'indexEpoch', value: 'other-epoch' },
@@ -235,7 +236,7 @@ describePostgres('PostgreSQL bulk reset', () => {
         expect((await fixture.db.exportIndexSnapshot()).indexEpoch).not.toBe(epoch);
         await expect(fixture.db.getLifecycleMetadata()).rejects.toThrow('Lifecycle');
         const gatekeeper = new Gatekeeper({ db: fixture.db, ipfsEnabled: false });
-        await expect(gatekeeper.resetDb()).resolves.toBe(true);
+        await fixture.db.initializeLifecycleIndex();
         expect(await fixture.db.isReady()).toBe(true);
         expect(await fixture.db.getLifecycleMetadata()).toMatchObject({ complete: true });
         expect(gatekeeper.getQueueStatus().total).toBe(0);
@@ -723,6 +724,10 @@ describe.each(kinds)('%s native lifecycle persistence', kind => {
         await fixture.db.initializeLifecycleIndex();
         await fixture.removeLifecycleStructure();
         await fixture.db.stop();
+        if (kind === 'postgres') {
+            await expect(fixture.db.start()).rejects.toThrow('offline upgrade');
+            return;
+        }
         await fixture.db.start();
         expect((await fixture.db.getDueDIDs(cutoff, 10)).map(row => row.suffix)).toEqual(['zAgent']);
     });

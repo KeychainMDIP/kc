@@ -54,6 +54,10 @@ export interface MediatorDb {
         hdkeypath: string;
         blockCount: number;
     }
+    pendingQueueClear?: {
+        epoch: string;
+        hashes: string[];
+    };
 }
 
 export interface InscribedKey {

@@ -24,6 +24,7 @@ function events(count: number): Event[] {
 async function importFile(batch: Event[], options: {
     maxBytes?: number; unblockAt?: number; permanentRefusal?: boolean; dependentIds?: number[]; fillBeforeImport?: 'first' | 'every';
     command?: 'import-did' | 'import-dids' | 'process-events'; processingBusy?: boolean;
+    writerRefusals?: number; inconclusiveProcessingPasses?: number; lostImportResponses?: number;
 } = {}) {
     const folder = await mkdtemp(path.join(os.tmpdir(), 'mdip-admin-import-'));
     const applied = new Set<number>();
@@ -31,9 +32,18 @@ async function importFile(batch: Event[], options: {
     const imported: Event[][] = [];
     let capacityResponses = 0;
     let processingCalls = 0;
+    let writerRefusals = options.writerRefusals ?? 0;
+    let inconclusiveProcessingPasses = options.inconclusiveProcessingPasses ?? 0;
+    let lostImportResponses = options.lostImportResponses ?? 0;
     const server = createServer((request, response) => {
         (async () => {
             let result: unknown;
+            if (writerRefusals > 0) {
+                writerRefusals -= 1;
+                response.writeHead(503, { 'content-type': 'application/json' });
+                response.end(JSON.stringify({ error: 'gatekeeper_read_only' }));
+                return;
+            }
             if (request.url === '/api/v1/batch/import' || request.url === '/api/v1/dids/import') {
                 const chunks: Buffer[] = [];
                 for await (const chunk of request) chunks.push(chunk);
@@ -62,8 +72,22 @@ async function importFile(batch: Event[], options: {
                     total: queue.length, rejectedIndices: [], capacityDeferred: capacityDeferredIndices.length,
                     capacityDeferredIndices, processedIndices: [],
                 };
+                if (lostImportResponses > 0) {
+                    lostImportResponses -= 1;
+                    response.destroy();
+                    return;
+                }
             } else if (request.url === '/api/v1/events/process') {
                 processingCalls += 1;
+                if (inconclusiveProcessingPasses > 0) {
+                    inconclusiveProcessingPasses -= 1;
+                    queue.length = 0;
+                    result = { added: 0, rejected: 0, pending: 0, hasMore: false,
+                        acceptedHashes: [], rejectedEvents: [], capacityDeferred: 0 };
+                    response.writeHead(200, { 'content-type': 'application/json' });
+                    response.end(JSON.stringify(result));
+                    return;
+                }
                 const page = queue.splice(0, 50);
                 const deferred = page.filter(event => (options.dependentIds ?? [0]).includes(event.operation.data.id)
                     && (options.permanentRefusal || options.unblockAt !== undefined && !applied.has(options.unblockAt)));
@@ -72,7 +96,10 @@ async function importFile(batch: Event[], options: {
                 }
                 result = options.processingBusy ? { busy: true } : {
                     added: page.length - deferred.length, merged: 0, rejected: 0, pending: 0,
-                    hasMore: queue.length > 0, acceptedHashes: [], acceptedEvents: [],
+                    hasMore: queue.length > 0,
+                    acceptedHashes: page.filter(event => !deferred.includes(event))
+                        .map(event => event.operation.signature.hash),
+                    acceptedEvents: [], rejectedEvents: [],
                     capacityDeferred: deferred.length,
                     capacityDeferredHashes: deferred.map(event => event.operation.signature.hash),
                 };
@@ -195,8 +222,26 @@ describe('admin batch-file import', () => {
         const result = await importFile(events(1), { permanentRefusal: true });
         expect(result.code).toBe(1);
         expect(result.signal).toBeNull();
-        expect(result.error).toContain('No progress on 1 capacity-deferred events');
+        expect(result.error).toContain('No conclusive result for 1 events');
         expect(result.applied.size).toBe(0);
-        expect(result.imported).toHaveLength(1);
+        expect(result.imported).toHaveLength(5);
+    });
+
+    it('retries writer refusal and replays an inconclusive admission after handoff', async () => {
+        const result = await importFile(events(1), { writerRefusals: 1, inconclusiveProcessingPasses: 1 });
+
+        expect(result.code).toBe(0);
+        expect(result.error).toBe('');
+        expect(result.applied).toEqual(new Set([0]));
+        expect(result.imported).toHaveLength(2);
+    });
+
+    it('replays an import after a lost response', async () => {
+        const result = await importFile(events(1), { lostImportResponses: 1 });
+
+        expect(result.code).toBe(0);
+        expect(result.error).toBe('');
+        expect(result.applied).toEqual(new Set([0]));
+        expect(result.imported).toHaveLength(2);
     });
 });
